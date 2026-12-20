@@ -9,10 +9,14 @@ import pytest
 from custom_components.samsungtv_smart.api.samsungws import (
     App,
     HttpApiError,
+    ResponseError,
     SamsungTVWS,
 )
 from custom_components.samsungtv_smart.const import STD_APP_LIST
-from custom_components.samsungtv_smart.media_player import SamsungTVDevice
+from custom_components.samsungtv_smart.media_player import (
+    APP_REST_CHECK_ATTEMPTS,
+    SamsungTVDevice,
+)
 
 NETFLIX = "11101200001"
 YOUTUBE = "111299001912"
@@ -153,3 +157,31 @@ async def test_no_known_app_installed(connected):
     await device._async_find_apps_without_list()
     assert device._apps_found_over_rest
     assert not device._ws.installed_app
+
+
+async def test_non_json_answers_count_as_answered(connected):
+    """A TV answering missing apps without JSON is checked once, not at every update."""
+    device = tv()
+
+    async def status(app_id):
+        if app_id == NETFLIX:
+            return {"id": NETFLIX, "name": "Netflix"}
+        raise ResponseError("Failed to parse response from TV")
+
+    device._rest_api.async_rest_app_status.side_effect = status
+    await device._async_find_apps_without_list()
+    assert device._apps_found_over_rest
+    assert list(device._ws.installed_app) == [NETFLIX]
+
+
+async def test_rest_check_stops_when_tv_never_answers(connected):
+    """Without any REST answer the check gives up after a few updates."""
+    device = tv()
+    device._rest_api.async_rest_app_status.side_effect = HttpApiError("unreachable")
+    for _ in range(APP_REST_CHECK_ATTEMPTS + 2):
+        await device._async_find_apps_without_list()
+    assert device._apps_found_over_rest
+    assert not device._ws.installed_app
+    assert device._rest_api.async_rest_app_status.await_count == (
+        APP_REST_CHECK_ATTEMPTS * len(STD_APP_LIST)
+    )

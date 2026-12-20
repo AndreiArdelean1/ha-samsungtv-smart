@@ -553,7 +553,13 @@ class SmartThingsTV:
 
         try:
             is_online = await self.async_device_health()
-        except TimeoutError, ClientConnectionError, ClientResponseError:
+        except ClientResponseError as exc:
+            self._state = STStatus.STATE_UNKNOWN
+            if exc.status == 401:
+                # a rejected token: the caller asks for a new one
+                raise
+            return
+        except TimeoutError, ClientConnectionError:
             self._state = STStatus.STATE_UNKNOWN
             return
 

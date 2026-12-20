@@ -6,6 +6,7 @@ import threading
 import time
 from unittest.mock import patch
 
+from aiohttp import ClientResponseError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -311,3 +312,16 @@ async def test_smartthings_rate_limit_pauses_updates(
     await st_tv.async_device_update()
     assert aioclient_mock.call_count == 1
     assert st_tv.state is STStatus.STATE_OFF
+
+
+async def test_smartthings_rejected_token_is_raised(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    """A 401 on the health check reaches the caller, which asks for a new token."""
+    device = f"{API_DEVICES}/{DEVICE_ID}"
+    aioclient_mock.get(f"{device}/health", status=401)
+    st_tv = SmartThingsTV("key", DEVICE_ID, session=async_get_clientsession(hass))
+    with pytest.raises(ClientResponseError) as err:
+        await st_tv.async_device_update()
+    assert err.value.status == 401
+    assert st_tv.state is STStatus.STATE_UNKNOWN

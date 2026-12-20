@@ -332,3 +332,26 @@ async def test_reauth_token_unlinks_smartthings_entry(
     assert result["reason"] == "reauth_successful"
     await hass.async_block_till_done()  # the reload, while setup is patched
     assert entry.data["st_entry_unique_id"] is None
+
+
+async def test_user_flow_with_pending_discovery(
+    hass: HomeAssistant, mock_connect, tv_http
+) -> None:
+    """Adding a discovered TV by hand works and ends its discovery."""
+    from homeassistant.config_entries import SOURCE_SSDP
+
+    discovery = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_SSDP}, data=_ssdp_info()
+    )
+    assert discovery["type"] is FlowResultType.FORM
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, CONF_NAME: NAME}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == DEVICE_ID
+    await hass.async_block_till_done()
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)

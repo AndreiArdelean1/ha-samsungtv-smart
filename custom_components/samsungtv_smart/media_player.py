@@ -137,6 +137,8 @@ POWER_ON_DELAY = 20
 DEVICE_INFO_RETRY = timedelta(seconds=60)
 # how long the TV gets to send its app list before the known apps are checked
 APP_LIST_WAIT = timedelta(seconds=20)
+# REST app checks tried when the TV doesn't answer any of them
+APP_REST_CHECK_ATTEMPTS = 3
 ATTR_TV_MODE = "tv_mode"
 TV_MODE_ART = "art"
 TV_MODE_TV = "tv"
@@ -253,6 +255,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
     _device_info_retry: datetime | None = None
     _power_state: str | None = None
     _last_art_status: ArtModeStatus | None = None
+    _app_rest_checks = 0
 
     def __init__(
         self,
@@ -726,7 +729,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         apps: dict[str, App] = {}
         answered = False
         for app_id, info in zip(app_ids, results, strict=True):
-            if isinstance(info, (HttpApiError, ResponseError)):
+            if isinstance(info, ResponseError):
+                # the TV answered, without JSON: the app isn't installed
+                answered = True
+                continue
+            if isinstance(info, HttpApiError):
                 _LOGGER.debug(
                     "%s - App %s not checked: %s", self.entity_id, app_id, info
                 )
@@ -740,8 +747,14 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
                 apps[app_id] = App(app_id, name, DEFAULT_APP_TYPE)
 
         if not answered:
-            # the TV didn't answer at all: try again at the next update
-            return
+            # the TV didn't answer at all: try again at the next update, a few
+            # times only, as its REST API may be off
+            self._app_rest_checks += 1
+            if self._app_rest_checks < APP_REST_CHECK_ATTEMPTS:
+                return
+            _LOGGER.debug(
+                "%s - REST API not answering, apps not checked", self.entity_id
+            )
         self._apps_found_over_rest = True
         _LOGGER.debug(
             "%s - TV sent no app list, apps found over REST: %s",

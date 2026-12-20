@@ -539,7 +539,9 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
             mac = self._device_info.get(ATTR_DEVICE_MAC)
             unique_id = mac or self._host  # as last option we use host as unique id
 
-        await self.async_set_unique_id(unique_id)
+        # a pending discovery of this TV must not abort a flow that has already
+        # paired with it; creating the entry ends that discovery
+        await self.async_set_unique_id(unique_id, raise_on_progress=False)
         self._abort_if_unique_id_configured()
 
         return self._save_entry()
