@@ -568,6 +568,9 @@ service: samsungtv_smart.select_picture_mode
 
 **Note**: You can get list of valid `picture_mode` in the `picture_mode_list` state attribute
 
+TVs linked to SmartThings also get a **Picture mode** select entity, which shows the current mode and changes it
+from the dashboard or from automations (`select.select_option`). It is unavailable while the TV is off.
+
 
 ***Set Art Mode (for TV that support it)***
 ---------------

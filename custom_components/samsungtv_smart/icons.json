@@ -1,0 +1,9 @@
+{
+  "entity": {
+    "select": {
+      "picture_mode": {
+        "default": "mdi:image-filter-hdr"
+      }
+    }
+  }
+}

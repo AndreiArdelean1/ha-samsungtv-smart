@@ -134,5 +134,12 @@
     "error": {
       "invalid_tv_list": "Formato not valido. Controlla la documentazione"
     }
+  },
+  "entity": {
+    "select": {
+      "picture_mode": {
+        "name": "Modalità immagine"
+      }
+    }
   }
 }

@@ -134,5 +134,12 @@
     "error": {
       "invalid_tv_list": "Invalid format. Please check documentation"
     }
+  },
+  "entity": {
+    "select": {
+      "picture_mode": {
+        "name": "Picture mode"
+      }
+    }
   }
 }

@@ -86,7 +86,7 @@ DEVICE_INFO = {
     ATTR_DEVICE_OS: "OS",
 }
 
-SAMSMART_PLATFORM = [Platform.MEDIA_PLAYER, Platform.REMOTE]
+SAMSMART_PLATFORM = [Platform.MEDIA_PLAYER, Platform.REMOTE, Platform.SELECT]
 
 # The entry's configuration: its data, with the extra settings from
 # configuration.yaml on top.
