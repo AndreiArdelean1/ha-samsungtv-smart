@@ -113,6 +113,7 @@ async def test_reconfigure_same_host(hass: HomeAssistant, mock_connect) -> None:
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()  # the reload, while setup is patched
     assert entry.data[CONF_TOKEN] == NEW_TOKEN
 
 
@@ -233,3 +234,101 @@ async def test_dhcp_updates_the_address(hass: HomeAssistant) -> None:
     assert result["reason"] == "already_configured"
     assert entry.data[CONF_HOST] == "192.0.2.22"
     reload.assert_called_once_with(entry.entry_id)
+
+
+ST_DEVICE_ID = "st-device-1"
+ST_HEALTH_URL = f"https://api.smartthings.com/v1/devices/{ST_DEVICE_ID}/health"
+
+
+async def _start_reauth(hass: HomeAssistant, **data):
+    entry = make_entry(api_key="old-token", device_id=ST_DEVICE_ID, **data)
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reauth_confirm"
+    return entry, result
+
+
+async def test_reauth_with_new_token(hass: HomeAssistant, aioclient_mock) -> None:
+    """A new token that reads the TV replaces the rejected one."""
+    aioclient_mock.get(ST_HEALTH_URL, json={"state": "OFFLINE"})
+    entry, result = await _start_reauth(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"api_key": "new-token"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    await hass.async_block_till_done()  # the reload, while setup is patched
+    assert entry.data["api_key"] == "new-token"
+    assert aioclient_mock.mock_calls[-1][3]["Authorization"] == "Bearer new-token"
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (401, "wrong_api_key"),
+        (403, "wrong_api_key"),
+        (404, "st_device_not_found"),
+        (500, "cannot_connect"),
+    ],
+)
+async def test_reauth_token_errors(
+    hass: HomeAssistant, aioclient_mock, status, error
+) -> None:
+    """A token SmartThings refuses keeps the form open with the reason."""
+    aioclient_mock.get(ST_HEALTH_URL, status=status)
+    entry, result = await _start_reauth(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"api_key": "bad-token"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": error}
+    assert entry.data["api_key"] == "old-token"
+
+
+async def test_reauth_needs_a_token(hass: HomeAssistant) -> None:
+    """Submitting an empty form doesn't end the flow."""
+    _, result = await _start_reauth(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["errors"] == {"base": "wrong_api_key"}
+
+
+async def test_reauth_with_smartthings_entry(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    """Picking a SmartThings integration entry links the TV to its token."""
+    aioclient_mock.get(ST_HEALTH_URL, json={"state": "ONLINE"})
+    with (
+        patch(
+            "custom_components.samsungtv_smart.config_flow.get_smartthings_entries",
+            return_value={"st-entry": "Home"},
+        ),
+        patch(
+            "custom_components.samsungtv_smart.config_flow.get_smartthings_api_key",
+            return_value="st-token",
+        ),
+    ):
+        entry, result = await _start_reauth(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"st_entry_unique_id": "st-entry"}
+        )
+    assert result["reason"] == "reauth_successful"
+    await hass.async_block_till_done()  # the reload, while setup is patched
+    assert entry.data["api_key"] == "st-token"
+    assert entry.data["st_entry_unique_id"] == "st-entry"
+
+
+async def test_reauth_token_unlinks_smartthings_entry(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    """A typed token replaces a link to a SmartThings entry."""
+    aioclient_mock.get(ST_HEALTH_URL, json={"state": "ONLINE"})
+    entry, result = await _start_reauth(hass, st_entry_unique_id="st-entry")
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"api_key": "new-token"}
+    )
+    assert result["reason"] == "reauth_successful"
+    await hass.async_block_till_done()  # the reload, while setup is patched
+    assert entry.data["st_entry_unique_id"] is None

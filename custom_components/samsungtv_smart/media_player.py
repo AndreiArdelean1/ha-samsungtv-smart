@@ -354,6 +354,8 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             return self._update_smartthing_token(st_entry_uniqueid, update_token_func)
 
         self._st = None
+        self._st_own_token = st_entry_uniqueid is None
+        self._st_reauth_started = False
         self._st_api_key = config.get(CONF_API_KEY)
         device_id = config.get(CONF_DEVICE_ID)
         if self._st_api_key and device_id:
@@ -905,10 +907,34 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         except (TimeoutError, ClientConnectionError, ClientResponseError) as exc:
             _LOGGER.debug("%s - SmartThings error: [%s]", self.entity_id, exc)
             self._st_last_exc = exc
+            if isinstance(exc, ClientResponseError) and exc.status == 401:
+                self._async_st_token_rejected()
             return False
 
         self._st_last_exc = None
+        self._st_reauth_started = False
         return True
+
+    @callback
+    def _async_st_token_rejected(self) -> None:
+        """Ask for a new SmartThings token when the current one is rejected."""
+        if self._st_reauth_started:
+            return
+        self._st_reauth_started = True
+        if not self._st_own_token:
+            # the native SmartThings integration refreshes and re-authenticates
+            # its own token
+            _LOGGER.warning(
+                "%s - SmartThings rejected the token of the SmartThings integration:"
+                " check that integration",
+                self.entity_id,
+            )
+            return
+        _LOGGER.warning(
+            "%s - SmartThings rejected the access token: enter a new one",
+            self.entity_id,
+        )
+        self._entry.async_start_reauth(self.hass)
 
     async def async_update(self):
         """Update state of device."""

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Mapping
 import logging
 from numbers import Number
 import socket
 from typing import Any
 from urllib.parse import urlparse
 
+from aiohttp import ClientError, ClientResponseError
 from homeassistant.components.binary_sensor import DOMAIN as BS_DOMAIN
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
@@ -52,6 +55,7 @@ from . import (
     get_smartthings_api_key,
     get_smartthings_entries,
 )
+from .api.smartthings import SmartThingsTV
 from .const import (
     ATTR_DEVICE_MAC,
     ATTR_DEVICE_MODEL,
@@ -451,6 +455,72 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
             skip_info=True,
         )
         return self._manage_reconfigure(result)
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle a SmartThings token that SmartThings rejected."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a new SmartThings token, or a SmartThings entry to take it from."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api_key = user_input.get(CONF_API_KEY)
+            st_entry_unique_id = user_input.get(CONF_ST_ENTRY_UNIQUE_ID)
+            if api_key and st_entry_unique_id:
+                errors[CONF_BASE] = "only_key_or_st"
+            elif st_entry_unique_id and not (
+                api_key := get_smartthings_api_key(self.hass, st_entry_unique_id)
+            ):
+                errors[CONF_BASE] = "st_api_key_fail"
+            elif not api_key:
+                errors[CONF_BASE] = "wrong_api_key"
+            elif error := await self._async_check_st_token(
+                api_key, entry.data[CONF_DEVICE_ID]
+            ):
+                errors[CONF_BASE] = error
+            else:
+                updates: dict[str, Any] = {CONF_API_KEY: api_key}
+                if st_entry_unique_id or CONF_ST_ENTRY_UNIQUE_ID in entry.data:
+                    updates[CONF_ST_ENTRY_UNIQUE_ID] = st_entry_unique_id
+                return self.async_update_reload_and_abort(entry, data_updates=updates)
+
+        schema: dict[Any, Any] = {vol.Optional(CONF_API_KEY): str}
+        if st_entries := get_smartthings_entries(self.hass):
+            schema[vol.Optional(CONF_ST_ENTRY_UNIQUE_ID)] = SelectSelector(
+                _dict_to_select(st_entries)
+            )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(schema),
+            errors=errors or None,
+            description_placeholders={"name": entry.title},
+        )
+
+    async def _async_check_st_token(self, api_key: str, device_id: str) -> str | None:
+        """Return an error key if the token can't read the TV on SmartThings."""
+        st_tv = SmartThingsTV(
+            api_key=api_key,
+            device_id=device_id,
+            session=async_get_clientsession(self.hass),
+        )
+        try:
+            async with asyncio.timeout(10):
+                # a TV that is off is still found: only the answer status matters
+                await st_tv.async_device_health()
+        except ClientResponseError as err:
+            if err.status in (401, 403):
+                return RESULT_WRONG_APIKEY
+            if err.status == 404:
+                return RESULT_ST_DEVICE_NOT_FOUND
+            return "cannot_connect"
+        except TimeoutError, ClientError:
+            return "cannot_connect"
+        return None
 
     async def _manage_result(self, result: str, is_user_step=False) -> ConfigFlowResult:
         """Manage the previous result."""

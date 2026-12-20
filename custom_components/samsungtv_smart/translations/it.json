@@ -5,7 +5,8 @@
       "already_in_progress": "La configurazione di Samsung TV è già in corso.",
       "host_unique_id": "Riconfigurazione non possibile poichè il nome host è usato come unique id. Rimuovere questa entry e configurarne una nuova.",
       "reconfigure_successful": "Riconfigurazione Samsung TV completata correttamente.",
-      "not_supported": "Questo dispositivo non è una TV Samsung supportata."
+      "not_supported": "Questo dispositivo non è una TV Samsung supportata.",
+      "reauth_successful": "Token SmartThings aggiornato."
     },
     "error": {
       "auth_missing": "Home Assistant non è autorizzato a connettersi a questo Samsung TV. Controlla le impostazioni del tuo TV per autorizzare Home Assistant.",
@@ -16,7 +17,8 @@
       "st_api_key_fail": "Errore nel recuperare il token di accesso dall'entry SmartThings selezionata.",
       "st_device_not_found": "SmartThings TV deviceID non trovato.",
       "st_device_used": "SmartThings TV deviceID già utilizzato.",
-      "wrong_api_key": "SmartThings token errato."
+      "wrong_api_key": "SmartThings token errato.",
+      "cannot_connect": "Impossibile contattare SmartThings, riprova più tardi."
     },
     "flow_title": "SamsungTV Smart: {model}",
     "step": {
@@ -52,6 +54,14 @@
           "device_id": "SmartThings TV deviceID"
         },
         "description": "Identificazione automatica del deviceID SmartThings fallita. Per continuare devi identificare il deviceID sul sito SmartThings (vedere documentazione) e inserirlo qui."
+      },
+      "reauth_confirm": {
+        "title": "Token SmartThings rifiutato",
+        "description": "SmartThings ha rifiutato il token di accesso usato da {name}. I token di accesso personali possono scadere o essere revocati: inseriscine uno nuovo, oppure seleziona un'integrazione SmartThings da cui prendere il token.",
+        "data": {
+          "api_key": "Nuovo token SmartThings",
+          "st_entry_unique_id": "Integrazione SmartThings usata per fornire le credenziali SmartThings"
+        }
       }
     }
   },

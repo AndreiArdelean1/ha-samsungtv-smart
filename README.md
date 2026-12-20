@@ -85,6 +85,10 @@ services, with their address and name filled in. Click **Add** and continue from
 
 If a configured TV gets a new IP address, Home Assistant picks it up when it sees the TV on the network again.
 
+If SmartThings rejects your personal access token (for example because it expired or was revoked), Home Assistant shows
+a **Reconfigure** prompt for the TV under Settings > Devices & services: enter a new token there, or select a native
+SmartThings entry to take the token from.
+
 **Note**: be sure that your TV and HA are connected to the same VLAN. Websocket connection through different VLAN normally
 not work because not supported by Samsung TV.
 If you have errors during configuration, try to power cycle your TV. This will close running applications that can prevent
