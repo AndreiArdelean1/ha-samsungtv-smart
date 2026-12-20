@@ -17,6 +17,7 @@ from custom_components.samsungtv_smart.api.smartthings import (
     API_DEVICES,
     InvalidSmartThingsPictureMode,
     SmartThingsTV,
+    STStatus,
     _command,
 )
 from custom_components.samsungtv_smart.api.upnp import SamsungUPnP
@@ -271,3 +272,42 @@ async def test_smartthings_mode_capability(
     assert st_tv.picture_mode == "Dynamisch"
     # the capabilities are read once
     assert sum(1 for call in aioclient_mock.mock_calls if str(call[1]) == device) == 1
+
+
+async def test_smartthings_switch_off_means_off(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    """A TV online in the cloud but with its switch off is off."""
+    device = f"{API_DEVICES}/{DEVICE_ID}"
+    aioclient_mock.get(f"{device}/health", json={"state": "ONLINE"})
+    aioclient_mock.post(f"{device}/commands", json={})
+    aioclient_mock.get(
+        f"{device}/states",
+        json={"main": {"switch": {"value": "off"}, "volume": {"value": 15}}},
+    )
+    st_tv = SmartThingsTV("key", DEVICE_ID, session=async_get_clientsession(hass))
+    await st_tv.async_device_update()
+    assert st_tv.state is STStatus.STATE_OFF
+
+
+async def test_smartthings_rate_limit_pauses_updates(
+    hass: HomeAssistant, aioclient_mock, freezer
+) -> None:
+    """After HTTP 429 the client waits for Retry-After before asking again."""
+    device = f"{API_DEVICES}/{DEVICE_ID}"
+    aioclient_mock.get(f"{device}/health", status=429, headers={"Retry-After": "30"})
+    st_tv = SmartThingsTV("key", DEVICE_ID, session=async_get_clientsession(hass))
+    await st_tv.async_device_update()
+    assert st_tv.state is STStatus.STATE_UNKNOWN
+    assert aioclient_mock.call_count == 1
+
+    freezer.tick(20)
+    await st_tv.async_device_update()  # paused: no request
+    assert aioclient_mock.call_count == 1
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{device}/health", json={"state": "OFFLINE"})
+    freezer.tick(15)
+    await st_tv.async_device_update()
+    assert aioclient_mock.call_count == 1
+    assert st_tv.state is STStatus.STATE_OFF

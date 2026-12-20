@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import contextlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 import json
 import logging
@@ -12,10 +12,11 @@ import logging
 from aiohttp import (
     ClientConnectionError,
     ClientError,
+    ClientResponse,
     ClientResponseError,
     ClientSession,
 )
-from homeassistant.util import Throttle
+from homeassistant.util import Throttle, dt as dt_util
 
 API_BASEURL = "https://api.smartthings.com/v1"
 API_DEVICES = f"{API_BASEURL}/devices"
@@ -110,6 +111,9 @@ CMD_SET_PICTURE_MODE = "setPictureMode"
 DIGITAL_TV = "digitalTv"
 
 MIN_TIME_BETWEEN_UPDATES = timedelta(seconds=10)
+# Pause after HTTP 429 when the answer has no usable Retry-After header
+RATE_LIMIT_DEFAULT_PAUSE = 60
+RATE_LIMIT_MAX_PAUSE = 600
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -182,11 +186,37 @@ class SmartThingsTV:
         self._sound_mode_map: list[dict] = []
         self._picture_mode_map: list[dict] = []
         self._capabilities: set[str] | None = None
+        self._rate_limited_until: datetime | None = None
 
         self._is_forced_val = False
         self._forced_count = 0
 
         self._api_key_callback = api_key_callback
+
+    def _check_response(self, resp: ClientResponse) -> None:
+        """Raise for an error status, and pause updates when rate limited."""
+        if resp.status == 429:
+            try:
+                retry_after = int(resp.headers.get("Retry-After", ""))
+            except ValueError:
+                retry_after = RATE_LIMIT_DEFAULT_PAUSE
+            retry_after = max(1, min(retry_after, RATE_LIMIT_MAX_PAUSE))
+            if self._rate_limited_until is None:
+                _LOGGER.warning(
+                    "SmartThings rate limit reached, updates paused for %s seconds",
+                    retry_after,
+                )
+            self._rate_limited_until = dt_util.utcnow() + timedelta(seconds=retry_after)
+        resp.raise_for_status()
+
+    def _is_rate_limited(self) -> bool:
+        """Return True while updates are paused after a rate limit answer."""
+        if self._rate_limited_until is None:
+            return False
+        if dt_util.utcnow() < self._rate_limited_until:
+            return True
+        self._rate_limited_until = None
+        return False
 
     def __enter__(self):
         return self
@@ -365,8 +395,8 @@ class SmartThingsTV:
             async with self._session.get(
                 f"{API_DEVICES}/{self._device_id}",
                 headers=_headers(self._get_api_key()),
-                raise_for_status=True,
             ) as resp:
+                self._check_response(resp)
                 data = await resp.json()
             capabilities: set[str] = set()
             for component in data.get("components") or []:
@@ -452,7 +482,7 @@ class SmartThingsTV:
                 if resp.status == 409:
                     self._state = STStatus.STATE_OFF
                     return
-                resp.raise_for_status()
+                self._check_response(resp)
                 await resp.json()
 
         return
@@ -472,8 +502,8 @@ class SmartThingsTV:
             api_command,
             headers=_headers(self._get_api_key()),
             data=data_cmd,
-            raise_for_status=True,
         ) as resp:
+            self._check_response(resp)
             await resp.json()
 
         await self._device_refresh()
@@ -492,8 +522,8 @@ class SmartThingsTV:
         async with self._session.get(
             api_device_health,
             headers=_headers(self._get_api_key()),
-            raise_for_status=True,
         ) as resp:
+            self._check_response(resp)
             health = await resp.json()
 
         _LOGGER.debug(health)
@@ -509,6 +539,10 @@ class SmartThingsTV:
 
         if use_channel_info is not None:
             self._use_channel_info = use_channel_info
+
+        if self._is_rate_limited():
+            # keep the last known state until the pause ends
+            return
 
         api_device = f"{API_DEVICES}/{device_id}"
         api_device_status = f"{api_device}/states"
@@ -536,14 +570,18 @@ class SmartThingsTV:
         async with self._session.get(
             api_device_status,
             headers=_headers(self._get_api_key()),
-            raise_for_status=True,
         ) as resp:
+            self._check_response(resp)
             data = await resp.json()
 
         _LOGGER.debug(data)
 
         dev_data = data.get("main") or {}
-        # device_state = data['main']['switch']['value']
+        # "ONLINE" only means connected to the cloud: TVs that stay connected
+        # in standby (e.g. network standby) report their switch as off
+        if _str_value(dev_data, "switch").lower() == "off":
+            self._state = STStatus.STATE_OFF
+            return
 
         # Volume
         device_volume = _str_value(dev_data, "volume")
