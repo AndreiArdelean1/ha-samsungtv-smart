@@ -53,11 +53,16 @@ from homeassistant.util import Throttle, dt as dt_util
 from homeassistant.util.async_ import run_callback_threadsafe
 import voluptuous as vol
 from wakeonlan import send_magic_packet
-from websocket import WebSocketTimeoutException
+from websocket import WebSocketException, WebSocketTimeoutException
 
 from . import SamsungTVConfigEntry, get_smartthings_api_key
 from .api.samsungcast import CastTubeNotSupported, SamsungCastTube
-from .api.samsungws import ArtModeStatus, SamsungTVAsyncRest, SamsungTVWS
+from .api.samsungws import (
+    ArtModeStatus,
+    ConnectionFailure,
+    SamsungTVAsyncRest,
+    SamsungTVWS,
+)
 from .api.smartthings import SmartThingsTV, STStatus
 from .api.upnp import SamsungUPnP
 from .const import (
@@ -964,6 +969,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         except OSError:
             _LOGGER.debug("Error in send_command() -> OSError")
+
+        except (ConnectionFailure, WebSocketException) as exc:
+            # e.g. the TV refused the handshake: the caller can try another way,
+            # such as Wake-on-LAN for power on
+            _LOGGER.debug("Error in send_command() -> %s", exc)
 
         return ret_val
 
