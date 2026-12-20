@@ -1,42 +1,11 @@
 """TLS pairing waits for Allow instead of failing the first auth event."""
 
 import base64
-import importlib.util
 import json
-from pathlib import Path
-import sys
-import types
 
 import pytest
 
-
-def _load_samsungws():
-    """Load the websocket module without the integration package init."""
-    root = Path(__file__).resolve().parents[1]
-    pkg = "custom_components"
-    comp = "custom_components.samsungtv_smart"
-    api = "custom_components.samsungtv_smart.api"
-    shortcuts_name = api + ".shortcuts"
-    for name in (pkg, comp, api):
-        sys.modules.setdefault(name, types.ModuleType(name))
-    shortcuts = types.ModuleType(shortcuts_name)
-
-    class SamsungTVShortcuts:
-        """Stand-in so the websocket module can import."""
-
-    shortcuts.SamsungTVShortcuts = SamsungTVShortcuts
-    sys.modules[shortcuts_name] = shortcuts
-    spec = importlib.util.spec_from_file_location(
-        api + ".samsungws",
-        root / "custom_components/samsungtv_smart/api/samsungws.py",
-    )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-samsungws = _load_samsungws()
+from custom_components.samsungtv_smart.api import samsungws
 
 
 class _FakeSocket:

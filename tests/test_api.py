@@ -1,0 +1,170 @@
+"""The clients for the TV's websocket, UPnP and SmartThings APIs."""
+
+import json
+import re
+import threading
+import time
+from unittest.mock import patch
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.setup import async_setup_component
+import pytest
+
+from custom_components.samsungtv_smart.api import samsungws
+from custom_components.samsungtv_smart.api.smartthings import (
+    API_DEVICES,
+    SmartThingsTV,
+    _command,
+)
+from custom_components.samsungtv_smart.api.upnp import SamsungUPnP
+from custom_components.samsungtv_smart.const import DOMAIN
+from custom_components.samsungtv_smart.logo import _find_best_match
+
+from .conftest import DEVICE_ID, HOST, make_entry
+
+
+def test_smartthings_command_is_json() -> None:
+    """Command bodies are JSON, whatever the arguments hold."""
+    body = json.loads(
+        _command({"capability": "tvChannel", "command": "setTvChannel"}, ["it's 5"])
+    )
+    assert body == {
+        "commands": [
+            {
+                "component": "main",
+                "capability": "tvChannel",
+                "command": "setTvChannel",
+                "arguments": ["it's 5"],
+            }
+        ]
+    }
+
+
+async def test_smartthings_null_values(hass: HomeAssistant, aioclient_mock) -> None:
+    """Attributes reported as null, or a numeric volume, don't break the update."""
+    device = f"{API_DEVICES}/{DEVICE_ID}"
+    aioclient_mock.get(f"{device}/health", json={"state": "ONLINE"})
+    aioclient_mock.post(f"{device}/commands", json={})
+    aioclient_mock.get(
+        f"{device}/states",
+        json={
+            "main": {
+                "volume": {"value": 15},
+                "mute": None,
+                "inputSource": {"value": None},
+                "tvChannel": {"value": None},
+                "tvChannelName": {"value": None},
+            }
+        },
+    )
+    st_tv = SmartThingsTV("key", DEVICE_ID, session=async_get_clientsession(hass))
+    await st_tv.async_device_update()
+
+    assert st_tv.volume == 0.15
+    assert st_tv.source == ""
+    assert st_tv.channel == ""
+    assert st_tv.channel_name == ""
+    assert st_tv.muted is False
+    refresh = next(call for call in aioclient_mock.mock_calls if call[0] == "POST")
+    assert json.loads(refresh[2])["commands"][0]["command"] == "refresh"
+
+
+async def test_upnp_url_is_escaped(hass: HomeAssistant, aioclient_mock) -> None:
+    """A url with & is sent escaped in the SOAP request."""
+    aioclient_mock.post(re.compile(r"^http://192\.0\.2\.20:9197/"), text="<ok/>")
+    upnp = SamsungUPnP(HOST, async_get_clientsession(hass))
+    url = "http://example.com/video.mp4?a=1&b=<2>"
+
+    assert await upnp.async_set_current_media(url)
+    body = aioclient_mock.mock_calls[0][2]
+    assert (
+        "<CurrentURI>http://example.com/video.mp4?a=1&amp;b=&lt;2&gt;</CurrentURI>"
+        in body
+    )
+
+
+async def test_upnp_invalid_xml(hass: HomeAssistant, aioclient_mock) -> None:
+    """An invalid answer reads as unknown."""
+    aioclient_mock.post(re.compile(r"^http://192\.0\.2\.20:9197/"), text="<not xml")
+    upnp = SamsungUPnP(HOST, async_get_clientsession(hass))
+    assert await upnp.async_get_volume() is None
+    assert await upnp.async_get_mute() is None
+
+
+def test_websocket_stop_poll_stops_running_thread() -> None:
+    """stop_poll ends a running ping thread."""
+    remote = samsungws.SamsungTVWS(HOST)
+    with patch.object(samsungws.Ping, "ping", return_value=False):
+        remote.start_poll()
+        thread = remote._ping_thread
+        assert thread.is_alive()
+        remote.stop_poll()
+    assert not thread.is_alive()
+    assert remote._ping_thread is None
+
+
+def test_websocket_ping_thread_survives_errors() -> None:
+    """An error while checking the TV doesn't end the ping thread."""
+    remote = samsungws.SamsungTVWS(HOST)
+    checked = threading.Event()
+
+    def fail(*_):
+        checked.set()
+        raise RuntimeError("boom")
+
+    with patch.object(samsungws.Ping, "ping", side_effect=fail):
+        remote.start_poll()
+        assert checked.wait(2)
+        time.sleep(0.1)
+        assert remote._ping_thread.is_alive()
+        remote.stop_poll()
+
+
+def test_websocket_tokens_are_redacted() -> None:
+    """Tokens don't reach the log."""
+    message = {"event": "ms.channel.connect", "data": {"token": "secret", "id": "1"}}
+    assert "secret" not in str(samsungws._redact(message))
+    assert samsungws._redact(message)["data"]["id"] == "1"
+    url = "wss://tv:8002/api/v2/channels/samsung.remote.control?name=SA%3D%3D&token=secret"
+    assert "secret" not in samsungws._redact_url(url)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [{"data": {"id": "1", "clients": None}}, {"data": {"id": "1"}}],
+)
+def test_websocket_connect_without_clients(response) -> None:
+    """A connect message without clients is not ours, and doesn't raise."""
+    assert not samsungws.SamsungTVWS(HOST)._check_conn_id(response["data"])
+
+
+def test_logo_best_match() -> None:
+    """The closest logo name wins."""
+    match = _find_best_match("bbc one", {"bbc three": "/3.png", "bbc one": "/1.png"})
+    assert match["path"] == "/1.png"
+    assert match["ratio"] == 1
+
+
+async def test_remote_sends_keys_to_media_player(
+    hass: HomeAssistant, mock_ws, tv_http
+) -> None:
+    """remote.send_command sends the keys through the media player."""
+    make_entry().add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    remote = er.async_get(hass).async_get_entity_id("remote", DOMAIN, DEVICE_ID)
+
+    with patch(
+        "custom_components.samsungtv_smart.media_player.SamsungTVWS.send_key",
+        return_value=True,
+    ) as send_key:
+        await hass.services.async_call(
+            "remote",
+            "send_command",
+            {"entity_id": remote, "command": ["KEY_UP", "KEY_ENTER"], "num_repeats": 2},
+            blocking=True,
+        )
+    keys = [call.args[0] for call in send_key.call_args_list]
+    assert keys == ["KEY_UP", "KEY_ENTER", "KEY_UP", "KEY_ENTER"]
