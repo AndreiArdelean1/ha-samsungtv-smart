@@ -10,9 +10,17 @@ from typing import Any
 from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY, CONF_DEVICE_ID
-from homeassistant.core import HomeAssistant
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    callback,
+)
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -22,6 +30,10 @@ from .const import CONF_ST_ENTRY_UNIQUE_ID, CONF_USE_ST_CHANNEL_INFO, DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 ST_UPDATE_INTERVAL = timedelta(seconds=15)
+# while the SmartThings integration pushes the TV's changes, polling is only a
+# safety net for missed events
+ST_UPDATE_INTERVAL_WITH_PUSH = timedelta(seconds=60)
+ST_DOMAIN = "smartthings"
 # a requested refresh runs at once, then at most once in this many seconds
 ST_REFRESH_COOLDOWN = 5
 ST_UPDATE_TIMEOUT = 5
@@ -56,12 +68,112 @@ class SmartThingsCoordinator(DataUpdateCoordinator[None]):
         self._st_entry_unique_id: str | None = config.get(CONF_ST_ENTRY_UNIQUE_ID)
         self._token_warning_logged = False
         self._next_token_check: datetime | None = None
+        self._st_device_id: str = config[CONF_DEVICE_ID]
+        self._unsub_push: CALLBACK_TYPE | None = None
+        self.followed_entities: list[str] = []
         self.st = SmartThingsTV(
             api_key=self._api_key,
             device_id=config[CONF_DEVICE_ID],
             use_channel_info=True,
             session=session,
             api_key_callback=None if self.own_token else self._get_api_key,
+        )
+
+    @callback
+    def async_follow_smartthings_integration(self) -> CALLBACK_TYPE:
+        """Refresh when the SmartThings integration's entities of this TV change.
+
+        That integration gets the TV's changes pushed by SmartThings, so ours show
+        within seconds instead of at the next poll. Returns the function to stop.
+        """
+        self._async_follow_entities()
+        unsub_registry = self.hass.bus.async_listen(
+            er.EVENT_ENTITY_REGISTRY_UPDATED, self._async_registry_updated
+        )
+
+        @callback
+        def stop() -> None:
+            unsub_registry()
+            self._async_unfollow()
+
+        return stop
+
+    @callback
+    def _async_registry_updated(
+        self, event: Event[er.EventEntityRegistryUpdatedData]
+    ) -> None:
+        """Look again for the entities when one of them changes or is added."""
+        entity_id = event.data["entity_id"]
+        if (
+            entity_id in self.followed_entities
+            or event.data.get("old_entity_id") in self.followed_entities
+            or self._is_native_entity(entity_id)
+        ):
+            self._async_follow_entities()
+
+    @callback
+    def _is_native_entity(self, entity_id: str) -> bool:
+        """Return True for an entity of this TV's SmartThings integration device."""
+        entry = er.async_get(self.hass).async_get(entity_id)
+        return (
+            entry is not None
+            and entry.platform == ST_DOMAIN
+            and entry.device_id is not None
+            and entry.device_id in self._native_device_ids()
+        )
+
+    @callback
+    def _native_device_ids(self) -> set[str]:
+        """Return the TV's device ids in the SmartThings integration."""
+        dev_reg = dr.async_get(self.hass)
+        ids = set()
+        for st_entry in self.hass.config_entries.async_entries(ST_DOMAIN):
+            if device := dev_reg.async_get_device_by_identifier(
+                (ST_DOMAIN, self._st_device_id), st_entry.entry_id
+            ):
+                ids.add(device.id)
+        return ids
+
+    @callback
+    def _async_follow_entities(self) -> None:
+        """(Re)subscribe to the state of the TV's SmartThings integration entities."""
+        ent_reg = er.async_get(self.hass)
+        entity_ids = sorted(
+            entry.entity_id
+            for device_id in self._native_device_ids()
+            for entry in er.async_entries_for_device(ent_reg, device_id)
+            if entry.platform == ST_DOMAIN
+        )
+        if entity_ids == self.followed_entities:
+            return
+        self._async_unfollow()
+        if not entity_ids:
+            return
+        _LOGGER.debug(
+            "%s: following SmartThings integration entities %s",
+            self.config_entry.title,
+            entity_ids,
+        )
+        self.followed_entities = entity_ids
+        self._unsub_push = async_track_state_change_event(
+            self.hass, entity_ids, self._async_pushed_change
+        )
+        self.update_interval = ST_UPDATE_INTERVAL_WITH_PUSH
+
+    @callback
+    def _async_unfollow(self) -> None:
+        """Stop following and poll at the normal rate."""
+        if self._unsub_push:
+            self._unsub_push()
+            self._unsub_push = None
+        self.followed_entities = []
+        self.update_interval = ST_UPDATE_INTERVAL
+
+    @callback
+    def _async_pushed_change(self, event: Event[EventStateChangedData]) -> None:
+        """Refresh after SmartThings pushed a change of the TV."""
+        self.config_entry.async_create_background_task(
+            self.hass, self.async_request_refresh(), f"{DOMAIN} pushed change"
         )
 
     @property

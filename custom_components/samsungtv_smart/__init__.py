@@ -633,6 +633,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungTVConfigEntry) ->
         )
         # errors don't stop the setup: the TV is still controlled locally
         await st_coordinator.async_refresh()
+        entry.async_on_unload(st_coordinator.async_follow_smartthings_integration())
     entry.runtime_data = SamsungTVData(config, st_coordinator)
 
     entry.async_on_unload(entry.add_update_listener(_update_listener))

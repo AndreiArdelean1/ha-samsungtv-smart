@@ -71,6 +71,11 @@ Samsung SmartTV does not allow WebSocket connections across different subnets or
 Also make sure your **TV is logged into your SmartThings account** and **registered in SmartThings phone app** before
 starting configuration.
 
+**How the state is updated**: the integration checks the TV on your network every 15 seconds, and the TV's own
+connection reports some changes (such as Art Mode) right away. SmartThings is read every 15 seconds too. If the TV is
+also in Home Assistant's native SmartThings integration, which receives SmartThings changes by push, a change there
+refreshes this integration within seconds, and the regular SmartThings check slows to once a minute as a safety net.
+
 ### Option A: Configuration using the web UI [**recommended**]
 
 [![Add the SamsungTV Smart integration to your Home Assistant.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=samsungtv_smart)
