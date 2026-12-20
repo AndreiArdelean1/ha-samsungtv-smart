@@ -28,13 +28,7 @@ class PowerOnMethod(Enum):
 
 DOMAIN = "samsungtv_smart"
 
-MIN_HA_MAJ_VER = 2025
-MIN_HA_MIN_VER = 7
-__min_ha_version__ = f"{MIN_HA_MAJ_VER}.{MIN_HA_MIN_VER}.0"
-
-DATA_CFG = "cfg"
 DATA_CFG_YAML = "cfg_yaml"
-DATA_OPTIONS = "options"
 LOCAL_LOGO_PATH = "local_logo_path"
 WS_PREFIX = "[Home Assistant]"
 
@@ -95,7 +89,11 @@ RESULT_WRONG_APIKEY = "wrong_api_key"
 SERVICE_SELECT_PICTURE_MODE = "select_picture_mode"
 SERVICE_SET_ART_MODE = "set_art_mode"
 
-SIGNAL_CONFIG_ENTITY = f"{DOMAIN}_config"
+
+def signal_config_entity(entry_id: str) -> str:
+    """Return the signal sent when the options of an entry change."""
+    return f"{DOMAIN}_config_{entry_id}"
+
 
 STD_APP_LIST = {
     "org.tizen.browser": {
@@ -122,6 +120,10 @@ STD_APP_LIST = {
     #     "st_app_id": "evKhCgZelL.AmazonIgnitionLauncher2",
     #     "logo": "",
     # },  # Prime Video
+    "3201910019365": {
+        "st_app_id": "org.tizen.primevideo",
+        "logo": "primevideo.png",
+    },  # Prime Video (New)
     "3201901017640": {
         "st_app_id": "MCmYXNxgcu.DisneyPlus",
         "logo": "disneyplus.png",

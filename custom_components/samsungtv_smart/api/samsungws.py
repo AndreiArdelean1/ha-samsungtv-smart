@@ -24,15 +24,17 @@ Copyright (C) 2020 Ollo69
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
+import ipaddress
 import json
 import logging
+import re
 import socket
 import ssl
 import subprocess
 import sys
-from threading import Lock, Thread
+from threading import Lock, RLock, Thread
 import time
 from typing import Any
 from urllib.parse import urlencode, urljoin
@@ -46,11 +48,21 @@ from .shortcuts import SamsungTVShortcuts
 
 DEFAULT_POWER_ON_DELAY = 120
 MIN_APP_SCAN_INTERVAL = 9
+DEFAULT_APP_TYPE = 2  # DEEP_LINK
 MAX_APP_VALIDITY_SEC = 60
 MAX_WS_PING_INTERVAL = 10
+ART_STATUS_INTERVAL = 15
 PING_TIMEOUT = 3
 TYPE_DEEP_LINK = "DEEP_LINK"
 TYPE_NATIVE_LAUNCH = "NATIVE_LAUNCH"
+
+# Events some TVs send before ms.channel.connect when a connection opens
+_IGNORE_EVENTS_AT_STARTUP = (
+    "ed.edenTV.update",
+    "ms.voiceApp.hide",
+    "ms.remote.touchEnable",
+    "ms.remote.touchDisable",
+)
 
 _WS_ENDPOINT_REMOTE_CONTROL = "/api/v2/channels/samsung.remote.control"
 _WS_ENDPOINT_APP_CONTROL = "/api/v2"
@@ -68,9 +80,19 @@ def _set_ws_logger_level(level: int = logging.CRITICAL) -> None:
         ws_logger.setLevel(level)
 
 
+def url_host(host: str) -> str:
+    """Return the host as written in a URL, with an IPv6 address in brackets."""
+    try:
+        if ipaddress.ip_address(host.strip("[]")).version == 6:
+            return f"[{host.strip('[]')}]"
+    except ValueError:
+        pass
+    return host
+
+
 def _format_rest_url(host: str, append: str = "") -> str:
     """Return URL used for rest commands."""
-    return f"http://{host}:8001/api/v2/{append}"
+    return f"http://{url_host(host)}:8001/api/v2/{append}"
 
 
 def gen_uuid() -> str:
@@ -80,7 +102,7 @@ def gen_uuid() -> str:
 
 def aware_utcnow() -> datetime:
     """Return current UTC time with timezone info."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def kill_subprocess(
@@ -107,6 +129,23 @@ def _process_api_response(response, *, raise_error=True):
     return response
 
 
+def _redact(data: Any) -> Any:
+    """Return a copy of a TV message without its tokens, for logging."""
+    if isinstance(data, dict):
+        return {
+            key: "**REDACTED**" if key == "token" and value else _redact(value)
+            for key, value in data.items()
+        }
+    if isinstance(data, list):
+        return [_redact(value) for value in data]
+    return data
+
+
+def _redact_url(url: str) -> str:
+    """Return a websocket url without its token, for logging."""
+    return re.sub(r"([?&]token=)[^&]*", r"\1**REDACTED**", url)
+
+
 def _log_ping_pong(msg, *args):
     """Log ping pong message if enabled."""
     if not _LOG_PING_PONG:
@@ -120,6 +159,7 @@ class Ping:
     def __init__(self, host):
         """Initialize the object."""
         self._ip_address = host
+        self._ping_error_logged = False
         if sys.platform == "win32":
             self._ping_cmd = ["ping", "-n", "1", "-w", "2000", host]
         else:
@@ -133,9 +173,22 @@ class Ping:
 
     def _ping(self):
         """Send ICMP echo request and return True if success."""
-        with subprocess.Popen(
-            self._ping_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        ) as pinger:
+        try:
+            pinger = subprocess.Popen(
+                self._ping_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            )
+        except OSError as exc:
+            # e.g. no ping command in the container: say it once, not every poll
+            if not self._ping_error_logged:
+                _LOGGING.warning(
+                    "Unable to run the ping command (%s). Set a port to use in the"
+                    " integration options to check the status of TV %s",
+                    exc,
+                    self._ip_address,
+                )
+                self._ping_error_logged = True
+            return False
+        with pinger:
             try:
                 pinger.communicate(timeout=1 + PING_TIMEOUT)
                 return pinger.returncode == 0
@@ -147,9 +200,14 @@ class Ping:
 
     def _ping_socket(self, port):
         """Check if port is available and return True if success."""
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(PING_TIMEOUT - 1)
-            return sock.connect_ex((self._ip_address, port)) == 0
+        # create_connection works with IPv4 and IPv6 addresses and with host names
+        try:
+            with socket.create_connection(
+                (self._ip_address.strip("[]"), port), timeout=PING_TIMEOUT - 1
+            ):
+                return True
+        except OSError:
+            return False
 
 
 class ConnectionFailure(Exception):
@@ -194,23 +252,23 @@ class SamsungTVAsyncRest:
         """Initialize the class."""
         self._host = host
         self._session = session
-        self._timeout = None if timeout == 0 else timeout
+        self._timeout = aiohttp.ClientTimeout(total=timeout or 10)
 
     async def _rest_request(self, target: str, method: str = "GET") -> dict[str, Any]:
         """Perform async rest request."""
         url = _format_rest_url(self._host, target)
         try:
             if method == "POST":
-                req = self._session.post(url, timeout=self._timeout, verify_ssl=False)
+                req = self._session.post(url, timeout=self._timeout)
             elif method == "PUT":
-                req = self._session.put(url, timeout=self._timeout, verify_ssl=False)
+                req = self._session.put(url, timeout=self._timeout)
             elif method == "DELETE":
-                req = self._session.delete(url, timeout=self._timeout, verify_ssl=False)
+                req = self._session.delete(url, timeout=self._timeout)
             else:
-                req = self._session.get(url, timeout=self._timeout, verify_ssl=False)
+                req = self._session.get(url, timeout=self._timeout)
             async with req as resp:
                 return _process_api_response(await resp.text())
-        except aiohttp.ClientConnectionError as ex:
+        except (aiohttp.ClientError, TimeoutError) as ex:
             raise HttpApiError(
                 "TV unreachable or feature not supported on this model."
             ) from ex
@@ -269,37 +327,40 @@ class SamsungTVWS:
         self._ping_port = ping_port or 0
 
         self.connection = None
+        self._connection_lock = RLock()
         self._artmode_status = ArtModeStatus.Unsupported
         self._power_on_requested = False
-        self._power_on_requested_time = datetime.min
+        self._power_on_requested_time = datetime.min.replace(tzinfo=UTC)
         self._power_on_delay = DEFAULT_POWER_ON_DELAY
         self._power_on_artmode = False
 
         self._installed_app = {}
+        self._apps_requested_at: datetime | None = None
         self._running_apps: dict[str, datetime] = {}
         self._running_app: str | None = None
         self._running_app_changed: bool | None = None
         self._last_running_scan = aware_utcnow()
         self._app_type = {}
         self._sync_lock = Lock()
-        self._last_app_scan = datetime.min
+        self._last_app_scan = datetime.min.replace(tzinfo=UTC)
 
         self._ping_thread = None
         self._ping_thread_run = False
 
         self._ws_remote = None
         self._client_remote = None
-        self._last_ping = datetime.min
+        self._last_ping = datetime.min.replace(tzinfo=UTC)
         self._is_connected = False
 
         self._ws_control = None
         self._client_control = None
-        self._last_control_ping = datetime.min
+        self._last_control_ping = datetime.min.replace(tzinfo=UTC)
         self._is_control_connected = False
 
         self._ws_art = None
         self._client_art = None
-        self._last_art_ping = datetime.min
+        self._last_art_ping = datetime.min.replace(tzinfo=UTC)
+        self._last_art_query = datetime.min.replace(tzinfo=UTC)
         self._client_art_supported = 2
 
         self._ping = Ping(self.host)
@@ -337,7 +398,7 @@ class SamsungTVWS:
     def _format_websocket_url(self, path, is_ssl=False, use_token=True):
         scheme = "wss" if is_ssl else "ws"
 
-        base_uri = f"{scheme}://{self.host}:{self.port}"
+        base_uri = f"{scheme}://{url_host(self.host)}:{self.port}"
         ws_uri = urljoin(base_uri, path)
         query = {"name": self._serialize_string(self.name)}
         if is_ssl and use_token:
@@ -370,7 +431,7 @@ class SamsungTVWS:
         """Get current token."""
         if self.token_file is not None:
             try:
-                with open(self.token_file, "r", encoding="utf-8") as token_file:
+                with open(self.token_file, encoding="utf-8") as token_file:
                     return token_file.readline()
             except Exception as exc:  # pylint: disable=broad-except
                 _LOGGING.error("Failed to read TV token file: %s", str(exc))
@@ -379,7 +440,7 @@ class SamsungTVWS:
 
     def _set_token(self, token):
         """Save new token."""
-        _LOGGING.debug("New token %s", token)
+        _LOGGING.debug("New token received from the TV")
         if self.token_file is not None:
             _LOGGING.debug("Save new token to file %s", self.token_file)
             with open(self.token_file, "w", encoding="utf-8") as token_file:
@@ -400,14 +461,55 @@ class SamsungTVWS:
         use_control=False,
         ws_socket=None,
         raise_on_closed=False,
+        reuse_connection=False,
     ):
         """Send a command using the appropriate websocket."""
+        if use_control or self._ws_remote:
+            return self._ws_send_command(
+                command,
+                key_press_delay,
+                use_control=use_control,
+                ws_socket=ws_socket,
+                raise_on_closed=raise_on_closed,
+            )
+
+        # Without the remote channel (e.g. TV in standby) the cached connection
+        # can be dead without the socket knowing it: the send succeeds locally
+        # but the TV never gets the command, and later sends fail. Use a fresh
+        # connection for each command (a key release reuses the one of its
+        # press). Connect outside the lock, so that concurrent senders do not
+        # queue on each other's connection timeout, and use the lock only to
+        # replace the cached connection and send on it.
+        connection = None if reuse_connection else self._connect()
+        with self._connection_lock:
+            if connection is not None:
+                stale, self.connection = self.connection, connection
+                if stale is not None:
+                    # short timeout: a dead socket would never answer the close frame
+                    stale.close(timeout=1)
+            return self._ws_send_command(
+                command, key_press_delay, raise_on_closed=raise_on_closed, direct=True
+            )
+
+    def _ws_send_command(
+        self,
+        command,
+        key_press_delay=None,
+        *,
+        use_control=False,
+        ws_socket=None,
+        raise_on_closed=False,
+        direct=False,
+    ):
+        """Send a command on the websocket selected by the parameters."""
         using_remote = False
         if not use_control:
-            if self._ws_remote:
+            if self._ws_remote and not direct:
                 connection = self._ws_remote
                 using_remote = True
             else:
+                # _ws_send has just replaced the cached connection with a fresh
+                # one (or kept it for a key release), so it is not stale here
                 connection = self.open()
         elif ws_socket:
             connection = ws_socket
@@ -428,6 +530,11 @@ class SamsungTVWS:
             return False
         except websocket.WebSocketTimeoutException:
             _LOGGING.warning("_ws_send: timeout error sending command %s", payload)
+            return False
+        except OSError as exc:
+            _LOGGING.warning("_ws_send: socket error sending command: %s", exc)
+            if not using_remote:
+                self._close_connection()
             return False
 
         if using_remote:
@@ -454,7 +561,7 @@ class SamsungTVWS:
                 response = requests.delete(url, timeout=self.timeout)
             else:
                 response = requests.get(url, timeout=self.timeout)
-        except requests.ConnectionError as exc:
+        except requests.RequestException as exc:
             raise HttpApiError(
                 "TV unreachable or feature not supported on this model."
             ) from exc
@@ -469,7 +576,7 @@ class SamsungTVWS:
         if not msg_id:
             return False
 
-        clients_info = resp_data.get("clients")
+        clients_info = resp_data.get("clients") or []
         for client in clients_info:
             device_name = client.get("deviceName")
             if device_name:
@@ -499,6 +606,7 @@ class SamsungTVWS:
         websocket.setdefaulttimeout(self.timeout)
         self._ws_remote = websocket.WebSocketApp(
             url,
+            on_open=self._on_open_remote,
             on_message=self._on_message_remote,
             on_ping=self._on_ping_remote,
         )
@@ -530,7 +638,7 @@ class SamsungTVWS:
     def _on_message_remote(self, _, message):
         """Manage messages received by remote WS connection."""
         response = _process_api_response(message)
-        _LOGGING.debug(response)
+        _LOGGING.debug("%s", _redact(response))
         event = response.get("event")
         if not event:
             return
@@ -551,6 +659,8 @@ class SamsungTVWS:
             self._start_client(start_all=True)
             if self._status_callback is not None:
                 self._status_callback()
+        elif self._is_auth_pending(response):
+            _LOGGING.info("Waiting for TV authorization on %s:%s", self.host, self.port)
         elif event == "ed.installedApp.get":
             _LOGGING.debug("Message remote: received installedApp")
             self._handle_installed_app(response)
@@ -561,6 +671,7 @@ class SamsungTVWS:
     def _request_apps_list(self):
         """Request to the TV the list of installed apps."""
         _LOGGING.debug("Request app list")
+        self._apps_requested_at = aware_utcnow()
         self._ws_send(
             {
                 "method": "ms.channel.emit",
@@ -571,14 +682,37 @@ class SamsungTVWS:
 
     def _handle_installed_app(self, response):
         """Manage the list of installed apps received from the TV."""
-        list_app = response.get("data", {}).get("data")
+        data = response.get("data")
+        # the list is usually in data.data; accept it directly in data too
+        list_app = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(list_app, list):
+            _LOGGING.debug("Ignored invalid app list: %s", data)
+            return
         installed_app = {}
         for app_info in list_app:
-            app_id = app_info["appId"]
+            app_id = app_info.get("appId") if isinstance(app_info, dict) else None
+            if not app_id or not isinstance(app_id, str):
+                _LOGGING.debug("Ignored invalid app info: %s", app_info)
+                continue
+            app_type = app_info.get("app_type")
+            app = App(
+                app_id,
+                app_info.get("name") or app_id,
+                app_type if isinstance(app_type, int) else DEFAULT_APP_TYPE,
+            )
             _LOGGING.debug("Found app: %s", app_id)
-            app = App(app_id, app_info["name"], app_info["app_type"])
             installed_app[app_id] = app
         self._installed_app = installed_app
+
+    @property
+    def apps_requested_at(self) -> datetime | None:
+        """Return when the list of installed apps was last asked to the TV."""
+        return self._apps_requested_at
+
+    def set_installed_apps(self, apps: dict[str, App]) -> None:
+        """Use apps found another way when the TV doesn't send its list."""
+        if not self._installed_app:
+            self._installed_app = apps
 
     def _client_control_thread(self):
         """Start the client control WS thread used to manage running apps."""
@@ -620,7 +754,7 @@ class SamsungTVWS:
     def _on_message_control(self, _, message):
         """Manage messages received by control WS channel."""
         response = _process_api_response(message)
-        _LOGGING.debug(response)
+        _LOGGING.debug("%s", _redact(response))
         result = response.get("result")
         if result:
             self._set_running_app(response)
@@ -757,7 +891,7 @@ class SamsungTVWS:
     def _on_message_art(self, _, message):
         """Manage messages received by art WS channel."""
         response = _process_api_response(message)
-        _LOGGING.debug(response)
+        _LOGGING.debug("%s", _redact(response))
         event = response.get("event")
         if not event:
             return
@@ -781,6 +915,7 @@ class SamsungTVWS:
     def _get_artmode_status(self):
         """Detect current art mode based on received message."""
         _LOGGING.debug("Sending get_art_status")
+        self._last_art_query = aware_utcnow()
         msg_data = {
             "request": "get_artmode_status",
             "id": gen_uuid(),
@@ -810,14 +945,18 @@ class SamsungTVWS:
             status = data.get("status", "")
             if status == "on":
                 artmode_status = ArtModeStatus.On
-            else:
+            elif status == "off":
                 artmode_status = ArtModeStatus.Off
-        elif event == "artmode_status":
+            else:
+                artmode_status = ArtModeStatus.Unavailable
+        elif event in ("artmode_status", "get_artmode_status"):
             value = data.get("value", "")
             if value == "on":
                 artmode_status = ArtModeStatus.On
-            else:
+            elif value == "off":
                 artmode_status = ArtModeStatus.Off
+            else:
+                artmode_status = ArtModeStatus.Unavailable
         elif event == "go_to_standby":
             artmode_status = ArtModeStatus.Unavailable
         elif event == "wakeup":
@@ -834,7 +973,11 @@ class SamsungTVWS:
                 self.send_key("KEY_POWER", key_press_delay=0)
             self._power_on_requested = False
 
+        changed = artmode_status != self._artmode_status
         self._artmode_status = artmode_status
+        if changed and self._status_callback is not None:
+            # show the new mode now instead of at the next poll
+            self._status_callback()
 
     @property
     def is_connected(self):
@@ -872,14 +1015,17 @@ class SamsungTVWS:
         """Start the ping thread that check the TV status."""
         ping = Ping(self.host)
         while self._ping_thread_run:
-            if ping.ping(self._ping_port):
-                if not self._is_connected:
-                    self._start_client()
-                else:
-                    self._check_remote()
-            else:
-                if self._is_connected:
+            try:
+                if ping.ping(self._ping_port):
+                    if not self._is_connected:
+                        self._start_client()
+                    else:
+                        self._check_remote()
+                elif self._is_connected:
                     self.stop_client()
+            except Exception:
+                # An error must not end the thread, or the status stops updating.
+                _LOGGING.exception("Error checking the status of TV %s", self.host)
             time.sleep(1.0)
 
     def _check_remote(self):
@@ -906,10 +1052,14 @@ class SamsungTVWS:
         if self._artmode_status == ArtModeStatus.Unsupported:
             return
         if self._ws_art:
-            difference = (aware_utcnow() - self._last_art_ping).total_seconds()
+            now = aware_utcnow()
+            difference = (now - self._last_art_ping).total_seconds()
             if difference >= MAX_WS_PING_INTERVAL:
                 self._artmode_status = ArtModeStatus.Unavailable
                 self._ws_art.close()
+            elif (now - self._last_art_query).total_seconds() >= ART_STATUS_INTERVAL:
+                # some TVs miss art_mode_changed events: ask now and then
+                self._get_artmode_status()
         elif self._ws_remote:
             self._start_client(start_all=True)
 
@@ -978,12 +1128,14 @@ class SamsungTVWS:
 
     def stop_poll(self):
         """Stop polling the TV for status."""
-        if self._ping_thread is not None and not self._ping_thread.is_alive():
+        if self._ping_thread is not None:
             self._ping_thread_run = False
-            self._ping_thread.join()
-            if self._is_connected:
-                self.stop_client()
+            if self._ping_thread.is_alive():
+                self._ping_thread.join()
             self._ping_thread = None
+        # Without the ping thread nothing else closes the connections.
+        self.stop_client()
+        self._close_connection()
 
     def _start_client(self, *, start_all=False):
         """Start all thread that connect to the TV websocket"""
@@ -1018,40 +1170,98 @@ class SamsungTVWS:
         if self._ws_remote:
             self._ws_remote.close()
 
+    def _channel_register_payload(self) -> str:
+        """Return the TLS pairing register frame."""
+        return json.dumps(
+            {
+                "method": "ms.channel.connect",
+                "params": {
+                    "deviceName": self.name,
+                    "id": gen_uuid(),
+                    "type": "native",
+                    "token": self._get_token() or "",
+                },
+            }
+        )
+
+    @staticmethod
+    def _is_auth_pending(response: dict) -> bool:
+        """Return True when the TV is waiting for the Allow prompt."""
+        event = response.get("event")
+        if event == "ms.channel.unauthorized":
+            return True
+        if event != "ms.error":
+            return False
+        message = (response.get("data") or {}).get("message", "")
+        return message in ("No Authorized", "Unauthorized")
+
+    def _on_open_remote(self, ws_app):
+        """Send the TLS register frame once the remote socket is up."""
+        if not self._is_ssl_connection():
+            return
+        try:
+            ws_app.send(self._channel_register_payload())
+        except Exception as ex:  # pylint: disable=broad-except
+            _LOGGING.debug("Failed to send TLS register frame: %s", ex)
+
     def open(self):
         """Open a WS client connection with the TV."""
-        if self.connection is not None:
-            return self.connection
+        if self.connection is None:
+            self.connection = self._connect()
+        return self.connection
 
+    def _connect(self):
+        """Open a new WS client connection with the TV, without storing it."""
         is_ssl = self._is_ssl_connection()
         url = self._format_websocket_url(_WS_ENDPOINT_REMOTE_CONTROL, is_ssl=is_ssl)
         sslopt = {"cert_reqs": ssl.CERT_NONE} if is_ssl else {}
 
-        _LOGGING.debug("WS url %s", url)
+        _LOGGING.debug("WS url %s", _redact_url(url))
         connection = websocket.create_connection(url, self.timeout, sslopt=sslopt)
+        # Tizen 9 TLS pairing stays open only after this register. Port 8001 still uses the URL alone.
+        if is_ssl:
+            connection.send(self._channel_register_payload())
         completed = False
         response = ""
 
-        for _ in range(3):
-            response = _process_api_response(connection.recv())
-            _LOGGING.debug(response)
-            event = response.get("event", "-")
-            if event != "ms.channel.connect":
+        try:
+            while True:
+                response = _process_api_response(connection.recv())
+                _LOGGING.debug("%s", _redact(response))
+                event = response.get("event", "-")
+                if event == "ms.channel.connect":
+                    conn_data = response.get("data")
+                    if not self._check_conn_id(conn_data):
+                        continue
+                    completed = True
+                    token = conn_data.get("token")
+                    if token:
+                        self._set_token(token)
+                    break
+                if event in _IGNORE_EVENTS_AT_STARTUP:
+                    continue
+                if is_ssl and self._is_auth_pending(response):
+                    _LOGGING.info(
+                        "Waiting for TV authorization on %s:%s", self.host, self.port
+                    )
+                    continue
                 break
-            conn_data = response.get("data")
-            if self._check_conn_id(conn_data):
-                completed = True
-                token = conn_data.get("token")
-                if token:
-                    self._set_token(token)
-                break
+        finally:
+            if not completed:
+                # the connection is not stored, close it here
+                connection.close(timeout=0)
 
         if not completed:
-            self.close()
             raise ConnectionFailure(response)
 
-        self.connection = connection
         return connection
+
+    def _close_connection(self):
+        """Close the cached WS connection, ignoring errors on dead sockets."""
+        try:
+            self.close()
+        except Exception:  # pylint: disable=broad-except
+            self.connection = None
 
     def close(self):
         """Close WS connection."""
@@ -1074,13 +1284,16 @@ class SamsungTVWS:
                 },
             },
             key_press_delay,
+            reuse_connection=cmd == "Release",
         )
 
     def hold_key(self, key, seconds):
         """Send a key to the TV and keep it pressed for specific number of seconds"""
-        if self.send_key(key, key_press_delay=0, cmd="Press"):
-            time.sleep(seconds)
-            return self.send_key(key, key_press_delay=0, cmd="Release")
+        # keep the lock so that the release is sent on the press connection
+        with self._connection_lock:
+            if self.send_key(key, key_press_delay=0, cmd="Press"):
+                time.sleep(seconds)
+                return self.send_key(key, key_press_delay=0, cmd="Release")
         return False
 
     def send_text(self, text, send_delay=None):
@@ -1089,27 +1302,30 @@ class SamsungTVWS:
             return False
 
         base64_text = self._serialize_string(text)
-        if self._ws_send(
-            {
-                "method": "ms.remote.control",
-                "params": {
-                    "Cmd": f"{base64_text}",
-                    "DataOfCmd": "base64",
-                    "TypeOfRemote": "SendInputString",
-                },
-            },
-            key_press_delay=send_delay,
-        ):
-            self._ws_send(
+        # keep the lock so that the input end is sent on the same connection
+        with self._connection_lock:
+            if self._ws_send(
                 {
                     "method": "ms.remote.control",
                     "params": {
-                        "TypeOfRemote": "SendInputEnd",
+                        "Cmd": f"{base64_text}",
+                        "DataOfCmd": "base64",
+                        "TypeOfRemote": "SendInputString",
                     },
                 },
-                key_press_delay=0,
-            )
-            return True
+                key_press_delay=send_delay,
+            ):
+                self._ws_send(
+                    {
+                        "method": "ms.remote.control",
+                        "params": {
+                            "TypeOfRemote": "SendInputEnd",
+                        },
+                    },
+                    key_press_delay=0,
+                    reuse_connection=True,
+                )
+                return True
 
         return False
 

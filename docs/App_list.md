@@ -9,14 +9,16 @@ The `app_list` is used to set apps that you have installed on your TV. The app n
 
 An application normally has both a numerical ID and an alphanumerical ID associated with it.
 
-Here are some known lists of app IDs: [List 1](https://github.com/tavicu/homebridge-samsung-tizen/issues/26#issuecomment-447424879), [List 2](https://github.com/Ape/samsungctl/issues/75#issuecomment-404941201)
+Here are some known lists of app IDs: [List 1](https://github.com/tavicu/homebridge-samsung-tizen/issues/26#issuecomment-447424879), [List 2](https://github.com/Ape/samsungctl/issues/75#issuecomment-404941201), [List 3](https://tavicu.github.io/homebridge-samsung-tizen/extra/applications.html), [List 4](https://github.com/blog-razrabotchika/homebridge-samsung-tizen-applications)
 
-(Another way of finding the alphanumerical ID is by enabling the [SmartThings API](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md) and running an app on the TV, this will show the alphanumerical ID as `media_title` in the component)
+Lists 1 and 2 are comments on locked issues, so they can no longer be corrected or added to, and both predate the ID changes that most apps went through in 2020 - an ID taken from them may well answer 404 on a recent TV. Lists 3 and 4 are still maintained.
+
+(Another way of finding the alphanumerical ID is by enabling the [SmartThings API](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md) and running an app on the TV, this will show the alphanumerical ID as `media_title` in the component)
 
 Here are 3 examples values for `app_list`:
-- `'{"Netflix": "11101200001", "Prime Video": "3201512006785", "Spotify": "3201606009684"}'`
-- `'{"Netflix": "org.tizen.netflix-app", "Prime Video": "org.tizen.ignition", "Spotify": "3201606009684"}'`
-- `'{"Netflix": "11101200001/org.tizen.netflix-app", "Prime Video": "3201512006785/org.tizen.ignition", "Spotify": "3201606009684"}'`
+- `'{"Netflix": "3201907018807", "Prime Video": "3201910019365", "Spotify": "3201606009684"}'`
+- `'{"Netflix": "org.tizen.netflix-app", "Prime Video": "org.tizen.primevideo", "Spotify": "3201606009684"}'`
+- `'{"Netflix": "3201907018807/org.tizen.netflix-app", "Prime Video": "3201910019365/org.tizen.primevideo", "Spotify": "3201606009684"}'`
 
 (the last one is the prefered method, which includes both numerical and alphanumerical IDs, for increased support of this component)
 

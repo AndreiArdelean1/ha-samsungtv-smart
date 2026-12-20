@@ -4,20 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 import logging
-from socket import error as socketError
+import re
 from time import sleep
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
-import async_timeout
-import voluptuous as vol
-from wakeonlan import send_magic_packet
-from websocket import WebSocketTimeoutException
-
+from aiohttp import ClientSession
 from homeassistant.components import media_source
 from homeassistant.components.media_player import (
     ATTR_MEDIA_ENQUEUE,
@@ -31,11 +26,8 @@ from homeassistant.components.media_player import (
 from homeassistant.components.media_player.browse_media import (
     async_process_play_media_url,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
-    CONF_API_KEY,
     CONF_BROADCAST_ADDRESS,
-    CONF_DEVICE_ID,
     CONF_HOST,
     CONF_PORT,
     CONF_SERVICE,
@@ -46,21 +38,35 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_ON,
+    STATE_UNKNOWN,
 )
 from homeassistant.core import DOMAIN as HA_DOMAIN, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, entity_platform
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.service import CONF_SERVICE_ENTITY_ID, async_call_from_config
 from homeassistant.helpers.storage import STORAGE_DIR
-from homeassistant.util import Throttle, dt as dt_util
+from homeassistant.util import dt as dt_util
 from homeassistant.util.async_ import run_callback_threadsafe
+import voluptuous as vol
+from wakeonlan import send_magic_packet
+from websocket import WebSocketException, WebSocketTimeoutException
 
-from . import get_smartthings_api_key
-from .api.samsungcast import SamsungCastTube
-from .api.samsungws import ArtModeStatus, SamsungTVAsyncRest, SamsungTVWS
-from .api.smartthings import SmartThingsTV, STStatus
+from . import SamsungTVConfigEntry
+from .api.samsungcast import CastTubeNotSupported, SamsungCastTube
+from .api.samsungws import (
+    DEFAULT_APP_TYPE,
+    App,
+    ArtModeStatus,
+    ConnectionFailure,
+    HttpApiError,
+    ResponseError,
+    SamsungTVAsyncRest,
+    SamsungTVWS,
+)
+from .api.smartthings import STStatus
 from .api.upnp import SamsungUPnP
 from .const import (
     CONF_APP_LAUNCH_METHOD,
@@ -74,18 +80,14 @@ from .const import (
     CONF_POWER_ON_METHOD,
     CONF_SHOW_CHANNEL_NR,
     CONF_SOURCE_LIST,
-    CONF_ST_ENTRY_UNIQUE_ID,
     CONF_SYNC_TURN_OFF,
     CONF_SYNC_TURN_ON,
     CONF_TOGGLE_ART_MODE,
     CONF_USE_LOCAL_LOGO,
     CONF_USE_MUTE_CHECK,
-    CONF_USE_ST_CHANNEL_INFO,
     CONF_USE_ST_STATUS_INFO,
     CONF_WOL_REPEAT,
     CONF_WS_NAME,
-    DATA_CFG,
-    DATA_OPTIONS,
     DEFAULT_APP,
     DEFAULT_PORT,
     DEFAULT_SOURCE_LIST,
@@ -95,13 +97,14 @@ from .const import (
     MAX_WOL_REPEAT,
     SERVICE_SELECT_PICTURE_MODE,
     SERVICE_SET_ART_MODE,
-    SIGNAL_CONFIG_ENTITY,
     STD_APP_LIST,
     WS_PREFIX,
     AppLaunchMethod,
     AppLoadMethod,
     PowerOnMethod,
+    signal_config_entity,
 )
+from .coordinator import SmartThingsCoordinator
 from .entity import SamsungTVEntity
 from .logo import LOGO_OPTION_DEFAULT, LocalImageUrl, Logo, LogoOption
 
@@ -126,9 +129,21 @@ MAX_ST_ERROR_COUNT = 4
 MEDIA_TYPE_BROWSER = "browser"
 MEDIA_TYPE_KEY = "send_key"
 MEDIA_TYPE_TEXT = "send_text"
+# a channel number, or a digital sub-channel as major and minor number: 7.1 or 7-1
+CHANNEL_RE = re.compile(r"[0-9]+(?:[.-][0-9]+)?")
+KEY_SUB_CHANNEL = "KEY_PLUS100"
 POWER_OFF_DELAY = 20
+POWER_ON_DELAY = 20
+DEVICE_INFO_RETRY = timedelta(seconds=60)
+# how long the TV gets to send its app list before the known apps are checked
+APP_LIST_WAIT = timedelta(seconds=20)
+# REST app checks tried when the TV doesn't answer any of them
+APP_REST_CHECK_ATTEMPTS = 3
+ATTR_TV_MODE = "tv_mode"
+TV_MODE_ART = "art"
+TV_MODE_TV = "tv"
+POWER_STATE_TIMEOUT = 2
 ST_APP_SEPARATOR = "/"
-ST_UPDATE_TIMEOUT = 5
 
 YT_APP_IDS = ("111299001912", "9Ur5IzDKqV.TizenYouTube")
 YT_VIDEO_QS = "v"
@@ -151,22 +166,22 @@ SUPPORT_SAMSUNGTV_SMART = (
     | MediaPlayerEntityFeature.STOP
 )
 
-MIN_TIME_BETWEEN_ST_UPDATE = timedelta(seconds=5)
-ST_API_KEY_UPDATE_INTERVAL = timedelta(minutes=30)
 SCAN_INTERVAL = timedelta(seconds=15)
 
 _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities
+    hass: HomeAssistant,
+    entry: SamsungTVConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the Samsung TV from a config entry."""
 
     # session used by aiohttp
     session = async_get_clientsession(hass)
-    local_logo_path = hass.data[DOMAIN].get(LOCAL_LOGO_PATH)
-    config = hass.data[DOMAIN][entry.entry_id][DATA_CFG]
+    local_logo_path = hass.data.get(DOMAIN, {}).get(LOCAL_LOGO_PATH)
+    config = entry.runtime_data.config
 
     logo_file = hass.config.path(STORAGE_DIR, f"{DOMAIN}_logo_paths")
 
@@ -180,12 +195,12 @@ async def async_setup_entry(
         [
             SamsungTVDevice(
                 config,
-                entry.entry_id,
-                hass.data[DOMAIN][entry.entry_id],
+                entry,
                 session,
                 update_token_func,
                 logo_file,
                 local_logo_path,
+                entry.runtime_data.st_coordinator,
             )
         ],
         True,
@@ -235,21 +250,28 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_name = None
 
+    # Defaults for state that __init__ and status updates fill in
+    _device_info: dict[str, Any] | None = None
+    _device_info_retry: datetime | None = None
+    _power_state: str | None = None
+    _last_art_status: ArtModeStatus | None = None
+    _app_rest_checks = 0
+
     def __init__(
         self,
         config: dict[str, Any],
-        entry_id: str,
-        entry_data: dict[str, Any] | None,
+        entry: SamsungTVConfigEntry,
         session: ClientSession,
         update_token_func: Callable[[str, str], None],
         logo_file: str,
         local_logo_path: str | None,
+        st_coordinator: SmartThingsCoordinator | None = None,
     ) -> None:
         """Initialize the Samsung device."""
 
-        super().__init__(config, entry_id)
+        super().__init__(config, entry.entry_id)
 
-        self._entry_data = entry_data
+        self._entry = entry
         self._host = config[CONF_HOST]
 
         # Set entity attributes
@@ -263,6 +285,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         # Device information from TV
         self._device_info: dict[str, Any] | None = None
+        self._device_info_retry: datetime | None = None
+        # PowerState reported by the TV's REST API ("on", "standby"), "off" when
+        # the API doesn't answer, None for TVs that don't report it
+        self._power_state: str | None = None
+        self._last_art_status: ArtModeStatus | None = None
 
         # Save a reference to the imported config
         self._broadcast = config.get(CONF_BROADCAST_ADDRESS)
@@ -275,6 +302,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         # sending the next command to avoid turning the TV back ON).
         self._started_up = False
         self._end_of_power_off = None
+        self._end_of_power_on = None
         self._fake_on = None
         self._delayed_set_source = None
         self._delayed_set_source_time = None
@@ -289,12 +317,12 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         self._source_list = None
         self._dump_apps = True
         self._app_list = None
+        self._apps_found_over_rest = False
         self._app_list_st = None
         self._channel_list = None
 
         # config options reloaded on change
         self._use_st_status: bool = True
-        self._use_channel_info: bool = True
         self._use_mute_check: bool = False
         self._show_channel_number: bool = False
 
@@ -327,28 +355,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         # upnp initialization
         self._upnp = SamsungUPnP(host=self._host, session=session)
 
-        # smartthings initialization
-        st_entry_uniqueid: str | None = config.get(CONF_ST_ENTRY_UNIQUE_ID)
-
-        def api_key_callback() -> str | None:
-            """Get new api key and update config entry with the new token."""
-            return self._update_smartthing_token(st_entry_uniqueid, update_token_func)
-
-        self._st = None
-        self._st_api_key = config.get(CONF_API_KEY)
-        device_id = config.get(CONF_DEVICE_ID)
-        if self._st_api_key and device_id:
-            use_callbck: bool = st_entry_uniqueid is not None
-            self._st = SmartThingsTV(
-                api_key=self._st_api_key,
-                device_id=device_id,
-                use_channel_info=True,
-                session=session,
-                api_key_callback=api_key_callback if use_callbck else None,
-            )
+        # smartthings: polled by the coordinator, shared with the other entities
+        self._st_coordinator = st_coordinator
+        self._st = st_coordinator.st if st_coordinator else None
 
         self._st_error_count = 0
-        self._st_last_exc = None
         self._setvolumebyst = False
 
         # logo control initializzation
@@ -366,27 +377,6 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         # update config options for first time
         self._update_config_options(True)
 
-    @Throttle(ST_API_KEY_UPDATE_INTERVAL)
-    @callback
-    def _update_smartthing_token(
-        self, st_unique_id: str, update_token_func: Callable[[str, str], None]
-    ) -> str | None:
-        """Update the smartthing token when change on native integration."""
-        _LOGGER.debug("Trying to update smartthing access token")
-        if not (new_token := get_smartthings_api_key(self.hass, st_unique_id)):
-            _LOGGER.warning(
-                "Failed to retrieve SmartThings integration access token,"
-                " using last available"
-            )
-            return self._st_api_key
-
-        if new_token != self._st_api_key:
-            _LOGGER.info("SmartThings access token updated")
-            update_token_func(new_token, CONF_API_KEY)
-            self._st_api_key = new_token
-
-        return self._st_api_key
-
     async def async_added_to_hass(self):
         """Set config parameter when add to hass."""
         await super().async_added_to_hass()
@@ -394,7 +384,9 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         # this will update config options when changed
         self.async_on_remove(
             async_dispatcher_connect(
-                self.hass, SIGNAL_CONFIG_ENTITY, self._update_config_options
+                self.hass,
+                signal_config_entity(self._entry.entry_id),
+                self._update_config_options,
             )
         )
 
@@ -403,6 +395,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             run_callback_threadsafe(self.hass.loop, self._status_changed_callback)
 
         self._ws.register_status_callback(update_status_callback)
+        if self._st_coordinator:
+            # show new SmartThings data at once, between the local status checks
+            self.async_on_remove(
+                self._st_coordinator.async_add_listener(self._handle_st_update)
+            )
         await self.hass.async_add_executor_job(self._ws.start_poll)
 
     async def async_will_remove_from_hass(self):
@@ -419,7 +416,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         for app_name, app_ids in app_list.items():
             try:
                 app_id_split = app_ids.split(ST_APP_SEPARATOR, 1)
-            except (ValueError, AttributeError):
+            except ValueError, AttributeError:
                 _LOGGER.warning(
                     "Invalid ID [%s] for App [%s] will be ignored."
                     " Use integration options to correct the App ID",
@@ -469,23 +466,31 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         """Update config options."""
         self._load_tv_lists(first_load)
         self._use_st_status = self._get_option(CONF_USE_ST_STATUS_INFO, True)
-        self._use_channel_info = self._get_option(CONF_USE_ST_CHANNEL_INFO, True)
         self._use_mute_check = self._get_option(CONF_USE_MUTE_CHECK, False)
         self._show_channel_number = self._get_option(CONF_SHOW_CHANNEL_NR, False)
         self._ws.update_app_list(self._app_list)
         self._ws.set_ping_port(self._get_option(CONF_PING_PORT, 0))
 
     @callback
+    def _handle_st_update(self) -> None:
+        """Show the SmartThings data the coordinator just read."""
+        self.async_write_ha_state()
+
+    @callback
     def _status_changed_callback(self):
         """Called when status changed."""
         _LOGGER.debug("status_changed_callback called")
         self.async_schedule_update_ha_state(True)
+        if self._st_coordinator:
+            self._entry.async_create_background_task(
+                self.hass,
+                self._st_coordinator.async_request_refresh(),
+                f"{DOMAIN} SmartThings refresh",
+            )
 
     def _get_option(self, param, default=None):
         """Get option from entity configuration."""
-        if not self._entry_data:
-            return default
-        option = self._entry_data[DATA_OPTIONS].get(param)
+        option = self._entry.options.get(param)
         return default if option is None else option
 
     def _get_device_spec(self, key: str) -> Any | None:
@@ -500,6 +505,24 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             self._end_of_power_off is not None
             and self._end_of_power_off > dt_util.utcnow()
         )
+
+    def _power_on_in_progress(self):
+        """Check if a power on request is in progress."""
+        return (
+            self._end_of_power_on is not None
+            and self._end_of_power_on > dt_util.utcnow()
+        )
+
+    async def _async_is_power_state_on(self) -> bool:
+        """Check if the TV reports PowerState 'on' using rest api."""
+        if self._get_device_spec("PowerState") is None:
+            return False
+        try:
+            async with asyncio.timeout(POWER_STATE_TIMEOUT):
+                info = await self._async_load_device_info(force=True)
+        except TimeoutError:
+            return False
+        return bool(info) and info.get("device", {}).get("PowerState") == "on"
 
     async def _update_volume_info(self):
         """Update the volume info."""
@@ -521,14 +544,78 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             return True
         return not self.hass.states.is_state(ext_entity, STATE_OFF)
 
+    @property
+    def _is_frame(self) -> bool:
+        """Return True for a TV that reports Frame (Art Mode) support."""
+        return self._get_device_spec("FrameTVSupport") == "true"
+
+    @property
+    def _panel_asleep(self) -> bool:
+        """Return True when the TV's REST API reports it in standby or off.
+
+        The Art channel can keep its last mode while a Frame TV is in standby, so
+        its Art Mode status means nothing then.
+        """
+        return self._power_state in ("standby", "off")
+
+    def _art_status(self) -> ArtModeStatus:
+        """Return the Art Mode status, keeping the last one across reconnects.
+
+        While the TV is on, the Art channel briefly reports "unavailable" when it
+        reconnects: keep the last known mode then.
+        """
+        status = self._ws.artmode_status
+        if status in (ArtModeStatus.On, ArtModeStatus.Off):
+            self._last_art_status = status
+        elif status == ArtModeStatus.Unavailable and self._power_state == "on":
+            return self._last_art_status or status
+        elif status == ArtModeStatus.Unavailable and self._panel_asleep:
+            self._last_art_status = None
+        return status
+
+    @property
+    def _tv_mode(self) -> str:
+        """Return what a Frame TV shows: TV, art or nothing (off)."""
+        art_status = self._art_status()
+        if self._power_state is None:
+            # no PowerState: go by the media player state
+            if self._state == MediaPlayerState.ON:
+                return TV_MODE_TV
+            return TV_MODE_ART if art_status == ArtModeStatus.On else STATE_OFF
+        if self._panel_asleep:
+            return STATE_OFF
+        if art_status == ArtModeStatus.On:
+            return TV_MODE_ART
+        if art_status == ArtModeStatus.Off:
+            return TV_MODE_TV
+        return STATE_UNKNOWN
+
     async def _check_status(self):
         """Check TV status with WS and others method to check power status."""
+
+        if self._device_info is None and (
+            self._device_info_retry is None
+            or dt_util.utcnow() >= self._device_info_retry
+        ):
+            # Learn what the TV supports also when HA starts while it's in standby
+            self._device_info_retry = dt_util.utcnow() + DEVICE_INFO_RETRY
+            await self._async_load_device_info()
 
         if self._get_device_spec("PowerState") is not None:
             _LOGGER.debug("Checking if TV %s is on using device info", self._host)
             # Ensure we get an updated value
             info = await self._async_load_device_info(force=True)
-            return info is not None and info["device"]["PowerState"] == "on"
+            self._power_state = (
+                (info.get("device") or {}).get("PowerState") if info else "off"
+            )
+            # also forgets the last Art Mode when the TV goes to standby
+            art_status = self._art_status()
+            if self._power_state != "on":
+                return False
+            # Frame TVs report PowerState "on" while showing art.
+            return art_status != ArtModeStatus.On
+
+        self._power_state = None
 
         result = self._ws.is_connected
         if result and self._st:
@@ -620,6 +707,63 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             self._source_list = st_source_list
             self._default_source_used = False
 
+    async def _async_find_apps_without_list(self) -> None:
+        """Find the known apps over REST when the TV doesn't send its app list.
+
+        TVs from 2020 on (Tizen 5 and newer) don't answer the request for the
+        list of installed apps, so without a configured list no app showed up.
+        """
+        if self._apps_found_over_rest or self._app_list is not None:
+            return
+        if self._ws.installed_app or not self._ws.is_connected:
+            return
+        requested_at = self._ws.apps_requested_at
+        if requested_at is None or dt_util.utcnow() - requested_at < APP_LIST_WAIT:
+            return
+
+        app_ids = list(STD_APP_LIST)
+        results = await asyncio.gather(
+            *(self._rest_api.async_rest_app_status(app_id) for app_id in app_ids),
+            return_exceptions=True,
+        )
+        apps: dict[str, App] = {}
+        answered = False
+        for app_id, info in zip(app_ids, results, strict=True):
+            if isinstance(info, ResponseError):
+                # the TV answered, without JSON: the app isn't installed
+                answered = True
+                continue
+            if isinstance(info, HttpApiError):
+                _LOGGER.debug(
+                    "%s - App %s not checked: %s", self.entity_id, app_id, info
+                )
+                continue
+            if isinstance(info, BaseException):
+                raise info
+            answered = True
+            # an installed app answers with its id; others with an error
+            if isinstance(info, dict) and info.get("id") == app_id:
+                name = info.get("name") or app_id
+                apps[app_id] = App(app_id, name, DEFAULT_APP_TYPE)
+
+        if not answered:
+            # the TV didn't answer at all: try again at the next update, a few
+            # times only, as its REST API may be off
+            self._app_rest_checks += 1
+            if self._app_rest_checks < APP_REST_CHECK_ATTEMPTS:
+                return
+            _LOGGER.debug(
+                "%s - REST API not answering, apps not checked", self.entity_id
+            )
+        self._apps_found_over_rest = True
+        _LOGGER.debug(
+            "%s - TV sent no app list, apps found over REST: %s",
+            self.entity_id,
+            [app.app_name for app in apps.values()],
+        )
+        if apps:
+            self._ws.set_installed_apps(apps)
+
     def _gen_installed_app_list(self):
         """Get apps installed on TV."""
 
@@ -687,8 +831,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         if self._st.source in ["digitalTv", "TV"]:
             cloud_key = "ST_TV"
-        else:
+        elif self._st.source:
             cloud_key = "ST_" + self._st.source
+        else:
+            self._source = self._running_app
+            return self._source
 
         found_source = self._running_app
         for attr, value in self._source_list.items():
@@ -725,7 +872,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             await self._st.async_send_command("stepchannel", "down")
         elif source_key.startswith("ST_CH"):
             ch_num = source_key.replace("ST_CH", "")
-            if ch_num.isdigit():
+            if CHANNEL_RE.fullmatch(ch_num):
                 await self._st.async_send_command("selectchannel", ch_num)
         elif source_key in ["ST_MUTE", "ST_UNMUTE"]:
             await self._st.async_send_command(
@@ -756,12 +903,13 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             self._st_error_count += 1
             if self._st_error_count == MAX_ST_ERROR_COUNT:
                 msg_chk = "Check connection status with TV on the phone App"
-                if self._st_last_exc is not None:
+                coordinator = self._st_coordinator
+                if coordinator and not coordinator.last_update_success:
                     _LOGGER.error(
                         "%s - Error refreshing from SmartThings. %s. Error: %s",
                         self.entity_id,
                         msg_chk,
-                        self._st_last_exc,
+                        coordinator.last_exception,
                     )
                 else:
                     _LOGGER.warning(
@@ -792,32 +940,13 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         return self._device_info
 
-    @Throttle(MIN_TIME_BETWEEN_ST_UPDATE)
-    async def _async_st_update(self, **kwargs) -> bool | None:
-        """Update SmartThings state of device."""
-        try:
-            async with async_timeout.timeout(ST_UPDATE_TIMEOUT):
-                await self._st.async_device_update(self._use_channel_info)
-        except (
-            asyncio.TimeoutError,
-            ClientConnectionError,
-            ClientResponseError,
-        ) as exc:
-            _LOGGER.debug("%s - SmartThings error: [%s]", self.entity_id, exc)
-            self._st_last_exc = exc
-            return False
-
-        self._st_last_exc = None
-        return True
-
     async def async_update(self):
         """Update state of device."""
 
-        # Required to get source and media title
+        # SmartThings data (source and media title) comes from the coordinator
         st_error: bool | None = None
-        if self._st:
-            if (st_update := await self._async_st_update()) is not None:
-                st_error = not st_update
+        if self._st_coordinator:
+            st_error = not self._st_coordinator.last_update_success
 
         result = await self._check_status()
         if not self._started_up or not result:
@@ -853,19 +982,22 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         if self.state == MediaPlayerState.ON:
             if self._delayed_set_source:
                 difference = (
-                    datetime.now(timezone.utc) - self._delayed_set_source_time
+                    datetime.now(UTC) - self._delayed_set_source_time
                 ).total_seconds()
                 if difference > DELAYED_SOURCE_TIMEOUT:
                     self._delayed_set_source = None
                 else:
                     await self._async_select_source_delayed(self._delayed_set_source)
             await self._async_load_device_info()
+            await self._async_find_apps_without_list()
             await self._update_volume_info()
             self._get_running_app()
             await self._update_media()
 
         if self._state == MediaPlayerState.OFF:
             self._end_of_power_off = None
+        else:
+            self._end_of_power_on = None
 
     def send_command(
         self,
@@ -928,7 +1060,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             else:
                 _LOGGER.debug("Send command: invalid command type -> %s", command_type)
 
-        except (ConnectionResetError, AttributeError, BrokenPipeError):
+        except ConnectionResetError, AttributeError, BrokenPipeError:
             _LOGGER.debug(
                 "Error in send_command() -> ConnectionResetError/AttributeError/BrokenPipeError"
             )
@@ -943,6 +1075,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         except OSError:
             _LOGGER.debug("Error in send_command() -> OSError")
+
+        except (ConnectionFailure, WebSocketException) as exc:
+            # e.g. the TV refused the handshake: the caller can try another way,
+            # such as Wake-on-LAN for power on
+            _LOGGER.debug("Error in send_command() -> %s", exc)
 
         return ret_val
 
@@ -1059,8 +1196,13 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         """Return the optional state attributes."""
         data = {ATTR_IP_ADDRESS: self._host}
         if self._ws.artmode_status != ArtModeStatus.Unsupported:
-            status_on = self._ws.artmode_status == ArtModeStatus.On
-            data.update({ATTR_ART_MODE_STATUS: STATE_ON if status_on else STATE_OFF})
+            status = {
+                ArtModeStatus.On: STATE_ON,
+                ArtModeStatus.Off: STATE_OFF,
+            }.get(self._art_status(), STATE_UNKNOWN)
+            data.update({ATTR_ART_MODE_STATUS: status})
+        if self._is_frame:
+            data[ATTR_TV_MODE] = self._tv_mode
         if self._st:
             picture_mode = self._st.picture_mode
             picture_mode_list = self._st.picture_mode_list
@@ -1188,7 +1330,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             try:
                 send_magic_packet(self._mac, ip_address=ip_address)
                 send_success = True
-            except socketError as exc:
+            except OSError as exc:
                 _LOGGER.warning(
                     "Failed tentative n.%s to send WOL packet: %s",
                     i,
@@ -1204,14 +1346,18 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         """Turn the media player on."""
         cmd_power_on = "KEY_POWER"
         cmd_power_art = "KEY_POWER"
+        # In standby the Art channel can still report its last mode: ignore it
+        art_status = (
+            ArtModeStatus.Unavailable if self._panel_asleep else self._art_status()
+        )
         if set_art_mode:
-            if self._ws.artmode_status == ArtModeStatus.Off:
+            if art_status == ArtModeStatus.Off:
                 # art mode from on
                 await self.async_send_command(cmd_power_art)
                 self._state = MediaPlayerState.OFF
                 return True
 
-        if self._ws.artmode_status == ArtModeStatus.On:
+        if art_status == ArtModeStatus.On:
             if set_art_mode:
                 return False
             # power on from art mode
@@ -1221,30 +1367,70 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         if self.state != MediaPlayerState.OFF:
             return False
 
-        result = True
-        if not await self.async_send_command(cmd_power_on):
-            turn_on_method = PowerOnMethod(
-                self._get_option(CONF_POWER_ON_METHOD, PowerOnMethod.WOL.value)
-            )
+        # KEY_POWER is a toggle: sending it again while the TV is still starting
+        # (state is off for some seconds) would turn the TV back off
+        if self._power_on_in_progress():
+            _LOGGER.debug("%s - Power on already in progress", self.entity_id)
+            return True
 
-            if turn_on_method == PowerOnMethod.SmartThings and self._st:
-                await self._st.async_turn_on()
-            else:
-                result = await self.hass.async_add_executor_job(self._send_wol_packet)
+        # Set before any await, so that a concurrent call does not send the command again
+        self._end_of_power_on = dt_util.utcnow() + timedelta(seconds=POWER_ON_DELAY)
+
+        try:
+            # Frame TVs may report PowerState 'on' also in art mode, and with
+            # mute check enabled the reported state is not reliable: skip the check
+            already_on = (
+                self.support_art_mode == ArtModeSupport.UNSUPPORTED
+                and not self._use_mute_check
+                and not self._power_off_in_progress()
+                and await self._async_is_power_state_on()
+            )
+        except asyncio.CancelledError:
+            # Nothing was sent yet
+            self._end_of_power_on = None
+            raise
+
+        if already_on:
+            _LOGGER.debug("%s - TV is already on", self.entity_id)
+            self._end_of_power_on = None
+            self._state = MediaPlayerState.ON
+            return True
+
+        try:
+            result = True
+            if not await self.async_send_command(cmd_power_on):
+                turn_on_method = PowerOnMethod(
+                    self._get_option(CONF_POWER_ON_METHOD, PowerOnMethod.WOL.value)
+                )
+
+                if turn_on_method == PowerOnMethod.SmartThings and self._st:
+                    await self._st.async_turn_on()
+                else:
+                    result = await self.hass.async_add_executor_job(
+                        self._send_wol_packet
+                    )
+        except Exception:
+            self._end_of_power_on = None
+            raise
 
         if result:
+            # Restart the delay now that the command was actually sent
+            self._end_of_power_on = dt_util.utcnow() + timedelta(seconds=POWER_ON_DELAY)
             self._state = MediaPlayerState.OFF
             self._end_of_power_off = None
             self._ws.set_power_on_request(set_art_mode)
+        else:
+            self._end_of_power_on = None
 
         return result
 
     async def _async_turn_on(self, set_art_mode=False):
         """Turn the media player on."""
         self._delayed_set_source = None
+        power_on_in_progress = self._power_on_in_progress()
         if not await self._async_power_on(set_art_mode):
             return False
-        if self._state != MediaPlayerState.OFF:
+        if self._state != MediaPlayerState.OFF or power_on_in_progress:
             return True
 
         await self._async_switch_entity(not set_art_mode)
@@ -1257,7 +1443,10 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
     async def async_set_art_mode(self):
         """Turn the media player on setting in art mode."""
-        if (
+        if self._is_frame and self._panel_asleep:
+            # a sleeping Frame has no Art channel yet: wake it up in Art Mode
+            await self._async_turn_on(True)
+        elif (
             self._state == MediaPlayerState.ON
             and self.support_art_mode == ArtModeSupport.PARTIAL
         ):
@@ -1275,15 +1464,18 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         self._ws.set_power_off_request()
         if self._state == MediaPlayerState.ON:
             if self.support_art_mode == ArtModeSupport.UNSUPPORTED:
-                self.send_command(cmd_power_off)
+                cmd = cmd_power_off
             else:
-                self.send_command(f"{cmd_power_art},3000")
+                cmd = f"{cmd_power_art},3000"
         elif self._ws.artmode_status == ArtModeStatus.On:
-            self.send_command(f"{cmd_power_art},3000")
+            cmd = f"{cmd_power_art},3000"
         else:
             return False
 
+        # Set before sending, so that a concurrent call does not send the command again
         self._end_of_power_off = dt_util.utcnow() + timedelta(seconds=POWER_OFF_DELAY)
+        self._end_of_power_on = None
+        self.send_command(cmd)
 
         return True
 
@@ -1447,10 +1639,8 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         if len(channel_cmd) > 1:
             channel_source = channel_cmd[1]
 
-        try:
-            cv.positive_int(channel_no)
-        except vol.Invalid:
-            _LOGGER.error("Channel must be positive integer")
+        if not CHANNEL_RE.fullmatch(channel_no):
+            _LOGGER.error("Channel must be a number, or a sub-channel like 7.1")
             return False
 
         if not await self._async_set_channel_source(channel_source):
@@ -1461,7 +1651,10 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         def send_digit():
             for digit in channel_no:
-                self.send_command("KEY_" + digit)
+                # the remote's "-" key separates a sub-channel's numbers
+                self.send_command(
+                    "KEY_" + digit if digit.isdigit() else KEY_SUB_CHANNEL
+                )
                 sleep(KEYPRESS_DEFAULT_DELAY)
             self.send_command("KEY_ENTER")
 
@@ -1572,9 +1765,14 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             await self._async_launch_app(self._yt_app_id)
             await asyncio.sleep(3)  # we wait for YouTube app to start
 
-        await self.hass.async_add_executor_job(
-            self._cast_youtube_video, video_id, enqueue
-        )
+        try:
+            await self.hass.async_add_executor_job(
+                self._cast_youtube_video, video_id, enqueue
+            )
+        except CastTubeNotSupported as exc:
+            raise HomeAssistantError(
+                f"Casting to the YouTube app on {self._host} failed"
+            ) from exc
 
     async def async_play_media(
         self, media_type: MediaType | str, media_id: str, **kwargs
@@ -1654,7 +1852,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         if self.state != MediaPlayerState.ON:
             if await self._async_turn_on():
                 self._delayed_set_source = source
-                self._delayed_set_source_time = datetime.now(timezone.utc)
+                self._delayed_set_source_time = datetime.now(UTC)
             return
 
         if self._source_list and source in self._source_list:

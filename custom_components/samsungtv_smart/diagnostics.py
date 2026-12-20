@@ -4,13 +4,29 @@ from __future__ import annotations
 
 from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_API_KEY, CONF_ID, CONF_MAC, CONF_TOKEN
+from homeassistant.const import (
+    CONF_API_KEY,
+    CONF_BROADCAST_ADDRESS,
+    CONF_DEVICE_ID,
+    CONF_ID,
+    CONF_MAC,
+    CONF_TOKEN,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .const import DOMAIN
+from .const import DATA_CFG_YAML, DOMAIN
 
-TO_REDACT = {CONF_API_KEY, CONF_MAC, CONF_TOKEN}
+# The unique id is the TV's id or MAC address.
+TO_REDACT = {
+    CONF_API_KEY,
+    CONF_BROADCAST_ADDRESS,
+    CONF_DEVICE_ID,
+    CONF_ID,
+    CONF_MAC,
+    CONF_TOKEN,
+    "unique_id",
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -19,12 +35,12 @@ async def async_get_config_entry_diagnostics(
     """Return diagnostics for a config entry."""
     diag_data = {"entry": async_redact_data(entry.as_dict(), TO_REDACT)}
 
-    yaml_data = hass.data[DOMAIN].get(entry.unique_id, {})
+    yaml_data = hass.data.get(DOMAIN, {}).get(DATA_CFG_YAML, {}).get(entry.entry_id)
     if yaml_data:
         diag_data["config_data"] = async_redact_data(yaml_data, TO_REDACT)
 
     device_id = entry.data.get(CONF_ID, entry.entry_id)
-    hass_data = _async_device_ha_info(hass, device_id)
+    hass_data = _async_device_ha_info(hass, device_id, entry.entry_id)
     if hass_data:
         diag_data["device"] = hass_data
 
@@ -32,12 +48,16 @@ async def async_get_config_entry_diagnostics(
 
 
 @callback
-def _async_device_ha_info(hass: HomeAssistant, device_id: str) -> dict | None:
+def _async_device_ha_info(
+    hass: HomeAssistant, device_id: str, entry_id: str
+) -> dict | None:
     """Gather information how this TV device is represented in Home Assistant."""
 
     device_registry = dr.async_get(hass)
     entity_registry = er.async_get(hass)
-    hass_device = device_registry.async_get_device(identifiers={(DOMAIN, device_id)})
+    hass_device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, device_id), entry_id
+    )
     if not hass_device:
         return None
 

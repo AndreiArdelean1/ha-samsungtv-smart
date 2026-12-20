@@ -5,7 +5,8 @@
       "already_in_progress": "Samsung TV configuration is already in progress.",
       "host_unique_id": "Reconfiguration not possible beacause hostname is used as unique id. Please remove this entry and configure a new one.",
       "reconfigure_successful": "Samsung TV reconfiguration completed successfully.",
-      "unsupported_version": "This integration require at least HomeAssistant version {req_ver}, you are running version {run_ver}."
+      "not_supported": "This device is not a supported Samsung TV.",
+      "reauth_successful": "SmartThings token updated."
     },
     "error": {
       "auth_missing": "Home Assistant is not authorized to connect to this Samsung TV. Please check your TV's settings to authorize Home Assistant.",
@@ -16,7 +17,8 @@
       "st_api_key_fail": "Failed to retrieve access token from SmartThings entry.",
       "st_device_not_found": "SmartThings TV deviceID not found.",
       "st_device_used": "SmartThings TV deviceID already used.",
-      "wrong_api_key": "Wrong SmartThings token."
+      "wrong_api_key": "Wrong SmartThings token.",
+      "cannot_connect": "Unable to reach SmartThings, try again later."
     },
     "flow_title": "SamsungTV Smart: {model}",
     "step": {
@@ -52,6 +54,14 @@
           "device_id": "SmartThings TV deviceID"
         },
         "description": "Automatic SmartThings deviceID detection failed. To continue you must identify the deviceID on the SmartThings site (see documentation) and insert it here."
+      },
+      "reauth_confirm": {
+        "title": "SmartThings token rejected",
+        "description": "SmartThings rejected the access token used by {name}. Personal access tokens can expire or be revoked: enter a new one, or select a SmartThings entry to take the token from.",
+        "data": {
+          "api_key": "New SmartThings token",
+          "st_entry_unique_id": "SmartThings entry used to provide SmartThings credential"
+        }
       }
     }
   },
@@ -123,6 +133,13 @@
     },
     "error": {
       "invalid_tv_list": "Invalid format. Please check documentation"
+    }
+  },
+  "entity": {
+    "select": {
+      "picture_mode": {
+        "name": "Picture mode"
+      }
     }
   }
 }

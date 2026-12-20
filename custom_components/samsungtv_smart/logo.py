@@ -1,18 +1,15 @@
 """Logo implementation for SamsungTV Smart."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 import json
 import logging
 import os
 from pathlib import Path
 import re
-import traceback
-from typing import Optional
+from typing import Any
 
-import aiofiles
-from aiofiles import os as aiopath
 import aiohttp
 
 from .const import DOMAIN
@@ -54,6 +51,7 @@ LOGO_MEDIATITLE_KEYWORD_REMOVAL = ["HDTV", "HD"]
 LOGO_MAX_PATHS = 30000
 LOGO_NO_MATCH = "NO_MATCH"
 MAX_LOGO_CACHE = 200
+LOGO_REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -115,7 +113,7 @@ class Logo:
         self,
         logo_option: LogoOption,
         logo_file_download: str = None,
-        session: Optional[aiohttp.ClientSession] = None,
+        session: aiohttp.ClientSession | None = None,
     ):
         self._media_image_base_url = None
         self._logo_option = None
@@ -154,7 +152,7 @@ class Logo:
         if self._media_image_base_url is None:
             return False
 
-        check_time = datetime.now(timezone.utc).astimezone()
+        check_time = datetime.now(UTC).astimezone()
         if self._last_check is not None and self._last_check > check_time - timedelta(
             days=LOGO_FILE_DAYS_BEFORE_UPDATE
         ):
@@ -167,26 +165,25 @@ class Logo:
         if not self.check_requested():
             return
 
-        check_time = datetime.now(timezone.utc).astimezone()
-        update_file = not await aiopath.path.isfile(self._logo_file_download_path)
-        if not update_file:
-            file_date = datetime.fromtimestamp(
-                await aiopath.path.getmtime(self._logo_file_download_path), timezone.utc
-            ).astimezone()
+        check_time = datetime.now(UTC).astimezone()
+        file_mtime = await _run_in_executor(_file_mtime, self._logo_file_download_path)
+        update_file = file_mtime is None
+        if file_mtime is not None:
+            file_date = datetime.fromtimestamp(file_mtime, UTC).astimezone()
             if file_date > check_time - timedelta(days=LOGO_FILE_DAYS_BEFORE_UPDATE):
                 self._last_check = file_date
                 return
 
             try:
                 async with self._session.head(
-                    LOGO_BASE_URL + "logo_paths.json"
+                    LOGO_BASE_URL + "logo_paths.json", timeout=LOGO_REQUEST_TIMEOUT
                 ) as response:
                     url_date = datetime.strptime(
-                        response.headers.get("Last-Modified"),
+                        response.headers.get("Last-Modified", ""),
                         "%a, %d %b %Y %X %Z",
-                    ).astimezone()
+                    ).replace(tzinfo=UTC)
                     update_file = url_date > file_date
-            except (aiohttp.ClientError, asyncio.TimeoutError):
+            except aiohttp.ClientError, TimeoutError, ValueError:
                 _LOGGER.warning(
                     "Not able to check for latest paths file for logos from %s%s. "
                     "Check if the URL is accessible from this machine",
@@ -195,43 +192,38 @@ class Logo:
                 )
 
         self._last_check = check_time
-        if update_file:
-            if await self._download_latest_path_file():
-                await self._read_path_file(True)
+        if update_file and await self._download_latest_path_file():
+            await self._read_path_file(True)
 
     async def _download_latest_path_file(self):
         """Download the last available logo file."""
         try:
-            async with self._session.get(LOGO_BASE_URL + "logo_paths.json") as response:
-                response = (await response.read()).decode("utf-8")
-                if response:
-                    async with aiofiles.open(
-                        self._logo_file_download_path, mode="w+", encoding="utf-8"
-                    ) as paths_file:
-                        await paths_file.write(response)
-
+            async with self._session.get(
+                LOGO_BASE_URL + "logo_paths.json", timeout=LOGO_REQUEST_TIMEOUT
+            ) as response:
+                response.raise_for_status()
+                content = (await response.read()).decode("utf-8")
+            # Only a valid file replaces the one we have.
+            if not isinstance(json.loads(content), dict):
+                raise ValueError("not a JSON object")
+            await _run_in_executor(_write_file, self._logo_file_download_path, content)
             return True
 
-        except (aiohttp.ClientError, asyncio.TimeoutError):
+        except aiohttp.ClientError, TimeoutError:
             _LOGGER.warning(
                 "Not able to download latest paths file for logos from %s%s. "
                 "Check if the URL is accessible from this machine.",
                 LOGO_BASE_URL,
                 "logo_paths.json",
             )
-        except PermissionError:
+        except ValueError as exc:
+            _LOGGER.warning("Downloaded logo paths file is not valid: %s", exc)
+        except OSError as exc:
             _LOGGER.warning(
-                "No permission while trying to write the downloaded paths file to %s. "
-                "Please check file writing permissions.",
+                "Not able to write the downloaded paths file to %s: %s",
                 self._logo_file_download_path,
+                exc,
             )
-        except OSError:
-            _LOGGER.warning(
-                "Not able to write the downloaded paths file to %s. "
-                "Disk might be full or another OS error occurred",
-                self._logo_file_download_path,
-            )
-            _LOGGER.warning(traceback.print_exc())
 
         return False
 
@@ -240,27 +232,9 @@ class Logo:
         if self._images_paths and not force_read:
             return
 
-        logo_file = None
-        if await aiopath.path.isfile(self._logo_file_download_path):
-            logo_file = self._logo_file_download_path
-        elif await aiopath.path.isfile(self._logo_file_path):
-            logo_file = self._logo_file_path
-
-        if not logo_file:
-            _LOGGER.warning(
-                "Not able to search for a logo. Logo paths file might be missing at %s or %s",
-                self._logo_file_download_path,
-                self._logo_file_path,
-            )
-            return
-
-        try:
-            async with aiofiles.open(logo_file, "r") as f:
-                image_paths = json.loads(await f.read())
-        except Exception as exc:  # pylint: disable=broad-except
-            _LOGGER.warning("Failed to read logo paths file %s: %s", logo_file, exc)
-            return
-
+        image_paths = await _run_in_executor(
+            _read_paths_file, self._logo_file_download_path, self._logo_file_path
+        )
         if image_paths:
             self._logo_cache = {}
             self._images_paths = image_paths
@@ -268,7 +242,8 @@ class Logo:
     def _add_to_cache(self, media_title, logo_path=LOGO_NO_MATCH):
         """Add a new item to the logo cache."""
         if len(self._logo_cache) > MAX_LOGO_CACHE:
-            self._logo_cache.popitem()
+            # Drop the oldest entry.
+            self._logo_cache.pop(next(iter(self._logo_cache)))
         self._logo_cache[media_title] = logo_path
 
     async def async_find_match(self, media_title):
@@ -312,25 +287,10 @@ class Logo:
         if not self._images_paths:
             return None
 
-        best_match = {"ratio": None, "title": None, "path": None}
-        paths_checked = 0
-        for image_path in iter(self._images_paths.items()):
-            if paths_checked > LOGO_MAX_PATHS:
-                _LOGGER.warning(
-                    "Exceeded maximum amount of paths (%d) while searching for a match. Halting the search",
-                    LOGO_MAX_PATHS,
-                )
-                break
-            ratio = _levenshtein_ratio(media_title, image_path[0].lower())
-            if best_match["ratio"] is None or ratio > best_match["ratio"]:
-                best_match = {
-                    "ratio": ratio,
-                    "title": image_path[0],
-                    "path": image_path[1],
-                }
-            if best_match["ratio"] == 1:
-                break
-            paths_checked += 1
+        # Comparing with thousands of names takes a while: not in the event loop.
+        best_match = await _run_in_executor(
+            _find_best_match, media_title, self._images_paths
+        )
 
         best_ratio = best_match["ratio"] or 0.0
         best_path = best_match["path"] or ""
@@ -355,6 +315,64 @@ class Logo:
         )
         self._add_to_cache(media_title)
         return None
+
+
+async def _run_in_executor(func, *args):
+    """Run a blocking function in the default executor."""
+    return await asyncio.get_running_loop().run_in_executor(None, func, *args)
+
+
+def _file_mtime(path: str) -> float | None:
+    """Return the modification time of a file, None if it doesn't exist."""
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def _write_file(path: str, content: str) -> None:
+    """Write a text file."""
+    with open(path, "w", encoding="utf-8") as file:
+        file.write(content)
+
+
+def _read_paths_file(*paths: str) -> dict[str, str] | None:
+    """Read the first logo paths file of the ones given that exists."""
+    for path in paths:
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as file:
+                image_paths = json.load(file)
+        except (OSError, ValueError) as exc:
+            _LOGGER.warning("Failed to read logo paths file %s: %s", path, exc)
+            continue
+        if isinstance(image_paths, dict):
+            return image_paths
+
+    _LOGGER.warning(
+        "Not able to search for a logo. Logo paths file might be missing at %s",
+        " or ".join(paths),
+    )
+    return None
+
+
+def _find_best_match(media_title: str, images_paths: dict[str, str]) -> dict[str, Any]:
+    """Find the logo whose name is closest to the media title."""
+    best_match: dict[str, Any] = {"ratio": None, "title": None, "path": None}
+    for paths_checked, (title, path) in enumerate(images_paths.items()):
+        if paths_checked > LOGO_MAX_PATHS:
+            _LOGGER.warning(
+                "Exceeded maximum amount of paths (%d) while searching for a match. Halting the search",
+                LOGO_MAX_PATHS,
+            )
+            break
+        ratio = _levenshtein_ratio(media_title, title.lower())
+        if best_match["ratio"] is None or ratio > best_match["ratio"]:
+            best_match = {"ratio": ratio, "title": title, "path": path}
+        if best_match["ratio"] == 1:
+            break
+    return best_match
 
 
 def _levenshtein_ratio(s: str, t: str):

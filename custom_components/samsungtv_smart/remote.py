@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
-import logging
 from typing import Any
 
 from homeassistant.components.media_player.const import (
@@ -14,53 +12,33 @@ from homeassistant.components.media_player.const import (
     SERVICE_PLAY_MEDIA,
 )
 from homeassistant.components.remote import ATTR_NUM_REPEATS, RemoteEntity
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_SERVICE,
     CONF_SERVICE_DATA,
     SERVICE_TURN_OFF,
     SERVICE_TURN_ON,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.service import CONF_SERVICE_ENTITY_ID, async_call_from_config
 
-from .const import DATA_CFG, DOMAIN
+from . import SamsungTVConfigEntry
+from .const import DOMAIN
 from .entity import SamsungTVEntity
 from .media_player import MEDIA_TYPE_KEY
 
 JOIN_COMMAND = "+"
 
-_LOGGER = logging.getLogger(__name__)
-
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
+    hass: HomeAssistant,
+    entry: SamsungTVConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the Samsung TV from a config entry."""
-
-    @callback
-    def _add_remote_entity(utc_now: datetime) -> None:
-        """Create remote entity."""
-        mp_entity_id = None
-        entity_reg = er.async_get(hass)
-        tv_entries = er.async_entries_for_config_entry(entity_reg, entry.entry_id)
-        for tv_entity in tv_entries:
-            if tv_entity.domain == MP_DOMAIN:
-                mp_entity_id = tv_entity.entity_id
-                break
-
-        if mp_entity_id is None:
-            return
-
-        config = hass.data[DOMAIN][entry.entry_id][DATA_CFG]
-        async_add_entities([SamsungTVRemote(config, entry.entry_id, mp_entity_id)])
-
-    # we wait for TV media player entity to be created
-    async_call_later(hass, 5, _add_remote_entity)
+    async_add_entities([SamsungTVRemote(entry.runtime_data.config, entry.entry_id)])
 
 
 class SamsungTVRemote(SamsungTVEntity, RemoteEntity):
@@ -69,10 +47,17 @@ class SamsungTVRemote(SamsungTVEntity, RemoteEntity):
     _attr_name = None
     _attr_should_poll = False
 
-    def __init__(self, config: dict[str, Any], entry_id: str, mp_entity_id: str):
-        """Initialize the remote."""
-        super().__init__(config, entry_id)
-        self._mp_entity_id = mp_entity_id
+    @property
+    def _mp_entity_id(self) -> str:
+        """Return the entity id of the TV's media player."""
+        # Looked up on each call: the media player may be added after the
+        # remote, and its entity id can be changed by the user.
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            MP_DOMAIN, DOMAIN, self.unique_id
+        )
+        if entity_id is None:
+            raise HomeAssistantError("The TV's media player entity was not found")
+        return entity_id
 
     async def _async_call_service(
         self,
@@ -88,17 +73,13 @@ class SamsungTVRemote(SamsungTVEntity, RemoteEntity):
         if variable_data:
             service_data[CONF_SERVICE_DATA] = variable_data
 
-        try:
-            await async_call_from_config(
-                self.hass,
-                service_data,
-                blocking=True,
-                validate_config=True,
-            )
-        except HomeAssistantError as ex:
-            _LOGGER.error("SamsungTV Smart Remote - error %s", ex)
-
-        return
+        # Errors reach the caller, so a failed command shows in the UI.
+        await async_call_from_config(
+            self.hass,
+            service_data,
+            blocking=True,
+            validate_config=True,
+        )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the device off."""

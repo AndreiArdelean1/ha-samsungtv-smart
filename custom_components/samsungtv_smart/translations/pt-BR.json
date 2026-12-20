@@ -2,8 +2,7 @@
   "config": {
     "abort": {
       "already_configured": "Essa TV Samsung já está configurada.",
-      "already_in_progress": "A configuração da TV Samsung já está em andamento.",
-      "unsupported_version": "Esta integração requer pelo menos a versão do HomeAssistant {req_ver}, você está executando a versão {run_ver}."
+      "already_in_progress": "A configuração da TV Samsung já está em andamento."
     },
     "error": {
       "auth_missing": "O Home Assistant não está autorizado a se conectar a essa TV Samsung. Verifique as configurações da sua TV para autorizar o Home Assistant.",

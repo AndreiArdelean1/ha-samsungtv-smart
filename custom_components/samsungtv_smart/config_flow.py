@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Mapping
 import logging
 from numbers import Number
 import socket
-from typing import Any, Dict
+from typing import Any
+from urllib.parse import urlparse
 
-import voluptuous as vol
-
+from aiohttp import ClientError, ClientResponseError
 from homeassistant.components.binary_sensor import DOMAIN as BS_DOMAIN
 from homeassistant.config_entries import (
     SOURCE_RECONFIGURE,
@@ -30,10 +32,9 @@ from homeassistant.const import (
     CONF_PORT,
     CONF_TOKEN,
     SERVICE_TURN_ON,
-    __version__,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     EntitySelector,
@@ -44,14 +45,17 @@ from homeassistant.helpers.selector import (
     SelectSelectorConfig,
     SelectSelectorMode,
 )
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+from homeassistant.helpers.service_info.ssdp import SsdpServiceInfo
+import voluptuous as vol
 
 from . import (
     SamsungTVInfo,
     get_device_info,
     get_smartthings_api_key,
     get_smartthings_entries,
-    is_valid_ha_version,
 )
+from .api.smartthings import SmartThingsTV
 from .const import (
     ATTR_DEVICE_MAC,
     ATTR_DEVICE_MODEL,
@@ -90,7 +94,6 @@ from .const import (
     AppLaunchMethod,
     AppLoadMethod,
     PowerOnMethod,
-    __min_ha_version__,
 )
 from .logo import LOGO_OPTION_DEFAULT, LogoOption
 
@@ -186,11 +189,11 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
                 return True
         return False
 
-    def _remove_stdev_used(self, devices_list: Dict[str, Any]) -> Dict[str, Any]:
+    def _remove_stdev_used(self, devices_list: dict[str, Any]) -> dict[str, Any]:
         """Remove entry already used"""
         res_dev_list = devices_list.copy()
 
-        for dev_id in devices_list.keys():
+        for dev_id in devices_list:
             if self._stdev_already_used(dev_id):
                 res_dev_list.pop(dev_id)
         return res_dev_list
@@ -260,15 +263,6 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Handle a flow initialized by the user."""
 
-        if not is_valid_ha_version():
-            return self.async_abort(
-                reason="unsupported_version",
-                description_placeholders={
-                    "req_ver": __min_ha_version__,
-                    "run_ver": __version__,
-                },
-            )
-
         if not self._user_data:
             if api_key := self._get_api_key():
                 self._user_data = {CONF_API_KEY: api_key}
@@ -300,11 +294,10 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
 
         self._api_key = api_key
 
-        use_ha_name = user_input.get(CONF_USE_HA_NAME, False)
-        if use_ha_name:
-            ha_conf = self.hass.config
-            if hasattr(ha_conf, "location_name"):
-                self._ws_name = ha_conf.location_name
+        # Chosen again on each submission, as the name may have changed.
+        self._ws_name = None
+        if user_input.get(CONF_USE_HA_NAME, False):
+            self._ws_name = self.hass.config.location_name
         if not self._ws_name:
             self._ws_name = self._name
 
@@ -321,6 +314,59 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
             result = await self._try_connect()
 
         return await self._manage_result(result, True)
+
+    async def async_step_ssdp(
+        self, discovery_info: SsdpServiceInfo
+    ) -> ConfigFlowResult:
+        """Handle a TV found with SSDP: fill in the form for the user."""
+        host = urlparse(discovery_info.ssdp_location or "").hostname
+        if not host:
+            return self.async_abort(reason="not_supported")
+
+        session = async_get_clientsession(self.hass)
+        device_info = await get_device_info(host, session)
+        if not device_info:
+            return self.async_abort(reason="not_supported")
+
+        unique_id = device_info.get(ATTR_DEVICE_ID) or device_info.get(ATTR_DEVICE_MAC)
+        if unique_id:
+            await self.async_set_unique_id(unique_id)
+            # a configured TV that changed address gets the new one
+            self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        self._async_abort_entries_match({CONF_HOST: host})
+
+        model = device_info.get(ATTR_DEVICE_MODEL) or "Samsung TV"
+        name = device_info.get(ATTR_DEVICE_NAME) or model
+        title = name if name == model else f"{name} ({model})"
+        self.context["title_placeholders"] = {"model": title}
+        self._user_data = {CONF_HOST: host, CONF_NAME: name}
+        if api_key := self._get_api_key():
+            self._user_data[CONF_API_KEY] = api_key
+        return self._show_form()
+
+    async def async_step_dhcp(
+        self, discovery_info: DhcpServiceInfo
+    ) -> ConfigFlowResult:
+        """Update the address of a configured TV that got a new one."""
+        mac = dr.format_mac(discovery_info.macaddress)
+        for entry in self._async_current_entries(include_ignore=False):
+            if not (entry_mac := entry.data.get(CONF_MAC)):
+                continue
+            if dr.format_mac(entry_mac) != mac:
+                continue
+            if entry.data.get(CONF_HOST) != discovery_info.ip and not any(
+                other.data.get(CONF_HOST) == discovery_info.ip
+                for other in self._async_current_entries(include_ignore=False)
+            ):
+                _LOGGER.info(
+                    "TV %s has a new address: %s", entry.title, discovery_info.ip
+                )
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_HOST: discovery_info.ip}
+                )
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_abort(reason="already_configured")
+        return self.async_abort(reason="not_supported")
 
     async def async_step_stdevice(
         self, user_input: dict[str, Any] | None = None
@@ -361,7 +407,9 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="host_unique_id")
 
         if not self._ws_name:
-            self._ws_name = entry.data[CONF_WS_NAME]
+            self._ws_name = entry.data.get(CONF_WS_NAME) or entry.data.get(
+                CONF_NAME, entry.title
+            )
             if CONF_API_KEY in entry.data:
                 self._device_id = entry.data.get(CONF_DEVICE_ID)
 
@@ -374,7 +422,14 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
         if not ip_address:
             return self._show_form(errors="invalid_host", step_id=SOURCE_RECONFIGURE)
 
-        self._async_abort_entries_match({CONF_HOST: ip_address})
+        # The entry being reconfigured may keep its address, e.g. to change
+        # the SmartThings settings; only another entry with it is a conflict.
+        for other in self._async_current_entries(include_ignore=False):
+            if (
+                other.entry_id != entry.entry_id
+                and other.data.get(CONF_HOST) == ip_address
+            ):
+                return self.async_abort(reason="already_configured")
 
         api_key = user_input.get(CONF_API_KEY)
         st_entry_unique_id = user_input.get(CONF_ST_ENTRY_UNIQUE_ID)
@@ -401,6 +456,72 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         return self._manage_reconfigure(result)
 
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle a SmartThings token that SmartThings rejected."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a new SmartThings token, or a SmartThings entry to take it from."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            api_key = user_input.get(CONF_API_KEY)
+            st_entry_unique_id = user_input.get(CONF_ST_ENTRY_UNIQUE_ID)
+            if api_key and st_entry_unique_id:
+                errors[CONF_BASE] = "only_key_or_st"
+            elif st_entry_unique_id and not (
+                api_key := get_smartthings_api_key(self.hass, st_entry_unique_id)
+            ):
+                errors[CONF_BASE] = "st_api_key_fail"
+            elif not api_key:
+                errors[CONF_BASE] = "wrong_api_key"
+            elif error := await self._async_check_st_token(
+                api_key, entry.data[CONF_DEVICE_ID]
+            ):
+                errors[CONF_BASE] = error
+            else:
+                updates: dict[str, Any] = {CONF_API_KEY: api_key}
+                if st_entry_unique_id or CONF_ST_ENTRY_UNIQUE_ID in entry.data:
+                    updates[CONF_ST_ENTRY_UNIQUE_ID] = st_entry_unique_id
+                return self.async_update_reload_and_abort(entry, data_updates=updates)
+
+        schema: dict[Any, Any] = {vol.Optional(CONF_API_KEY): str}
+        if st_entries := get_smartthings_entries(self.hass):
+            schema[vol.Optional(CONF_ST_ENTRY_UNIQUE_ID)] = SelectSelector(
+                _dict_to_select(st_entries)
+            )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(schema),
+            errors=errors or None,
+            description_placeholders={"name": entry.title},
+        )
+
+    async def _async_check_st_token(self, api_key: str, device_id: str) -> str | None:
+        """Return an error key if the token can't read the TV on SmartThings."""
+        st_tv = SmartThingsTV(
+            api_key=api_key,
+            device_id=device_id,
+            session=async_get_clientsession(self.hass),
+        )
+        try:
+            async with asyncio.timeout(10):
+                # a TV that is off is still found: only the answer status matters
+                await st_tv.async_device_health()
+        except ClientResponseError as err:
+            if err.status in (401, 403):
+                return RESULT_WRONG_APIKEY
+            if err.status == 404:
+                return RESULT_ST_DEVICE_NOT_FOUND
+            return "cannot_connect"
+        except TimeoutError, ClientError:
+            return "cannot_connect"
+        return None
+
     async def _manage_result(self, result: str, is_user_step=False) -> ConfigFlowResult:
         """Manage the previous result."""
 
@@ -418,7 +539,9 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
             mac = self._device_info.get(ATTR_DEVICE_MAC)
             unique_id = mac or self._host  # as last option we use host as unique id
 
-        await self.async_set_unique_id(unique_id)
+        # a pending discovery of this TV must not abort a flow that has already
+        # paired with it; creating the entry ends that discovery
+        await self.async_set_unique_id(unique_id, raise_on_progress=False)
         self._abort_if_unique_id_configured()
 
         return self._save_entry()

@@ -1,41 +1,92 @@
-"""Global fixtures for integration_blueprint integration."""
+"""Shared fixtures."""
 
-# Fixtures allow you to replace functions with a Mock object. You can perform
-# many options via the Mock to reflect a particular behavior from the original
-# function that you want to see without going through the function's actual logic.
-# Fixtures can either be passed into tests as parameters, or if autouse=True, they
-# will automatically be used across all tests.
-#
-# Fixtures that are defined in conftest.py are available across all tests. You can also
-# define fixtures within a particular test file to scope them locally.
-#
-# pytest_homeassistant_custom_component provides some fixtures that are provided by
-# Home Assistant core. You can find those fixture definitions here:
-# https://github.com/MatthewFlamm/pytest-homeassistant-custom-component/blob/master/pytest_homeassistant_custom_component/common.py
-#
-# See here for more info: https://docs.pytest.org/en/latest/fixture.html (note that
-# pytest includes fixtures OOB which you can use as defined on this page)
-from unittest.mock import patch
+from __future__ import annotations
 
+import re
+from unittest.mock import PropertyMock, patch
+
+from homeassistant.const import CONF_HOST, CONF_MAC, CONF_NAME, CONF_PORT, CONF_TOKEN
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-pytest_plugins = "pytest_homeassistant_custom_component"
+from custom_components.samsungtv_smart.const import (
+    CONF_DEVICE_MODEL,
+    CONF_WS_NAME,
+    DOMAIN,
+)
+
+HOST = "192.0.2.20"
+MAC = "aa:bb:cc:dd:ee:ff"
+NAME = "Living room TV"
+TOKEN = "12345678"
+DEVICE_ID = "6a8b0f6c-0000-4000-8000-000000000001"
+
+DEVICE_INFO = {
+    "id": f"uuid:{DEVICE_ID}",
+    "name": NAME,
+    "device": {
+        "id": f"uuid:{DEVICE_ID}",
+        "modelName": "QE55Q80T",
+        "wifiMac": MAC,
+        "OS": "Tizen",
+        "PowerState": "on",
+        "FrameTVSupport": "false",
+    },
+}
 
 
-# This fixture enables loading custom integrations in all tests.
-# Remove to enable selective use of this fixture
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
-    yield
+    """Load the integration from custom_components/."""
+    return
 
 
-# This fixture is used to prevent HomeAssistant from attempting to create and dismiss persistent
-# notifications. These calls would fail without this fixture since the persistent_notification
-# integration is never loaded during a test.
-@pytest.fixture(name="skip_notifications", autouse=True)
-def skip_notifications_fixture():
-    """Skip notification calls."""
-    with patch("homeassistant.components.persistent_notification.async_create"), patch(
-        "homeassistant.components.persistent_notification.async_dismiss"
+@pytest.fixture
+def mock_ws():
+    """Keep the websocket client from connecting to anything."""
+    with (
+        patch(
+            "custom_components.samsungtv_smart.media_player.SamsungTVWS.start_poll"
+        ) as start_poll,
+        patch(
+            "custom_components.samsungtv_smart.media_player.SamsungTVWS.stop_poll"
+        ) as stop_poll,
+        patch(
+            "custom_components.samsungtv_smart.media_player.SamsungTVWS.is_connected",
+            new_callable=PropertyMock,
+            return_value=True,
+        ),
     ):
-        yield
+        yield start_poll, stop_poll
+
+
+@pytest.fixture
+def tv_http(aioclient_mock):
+    """Answer the TV's REST API; UPnP requests fail as with UPnP turned off."""
+    aioclient_mock.get(
+        re.compile(rf"^http://{re.escape(HOST)}:8001/api/v2/$"), json=DEVICE_INFO
+    )
+    aioclient_mock.post(
+        re.compile(rf"^http://{re.escape(HOST)}:9197/"), exc=TimeoutError
+    )
+    return aioclient_mock
+
+
+def make_entry(**data) -> MockConfigEntry:
+    """Return a config entry for the TV."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title=NAME,
+        unique_id=DEVICE_ID,
+        data={
+            CONF_HOST: HOST,
+            CONF_NAME: NAME,
+            CONF_PORT: 8002,
+            CONF_TOKEN: TOKEN,
+            CONF_WS_NAME: NAME,
+            CONF_MAC: MAC,
+            CONF_DEVICE_MODEL: "QE55Q80T",
+            "id": DEVICE_ID,
+            **data,
+        },
+    )

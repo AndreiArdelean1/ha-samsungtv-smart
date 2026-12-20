@@ -2,18 +2,20 @@
   "domain": "samsungtv_smart",
   "name": "SamsungTV Smart",
   "after_dependencies": ["smartthings"],
-  "codeowners": ["@jaruba", "@ollo69", "@screwdgeh"],
+  "codeowners": ["@AndreiArdelean1"],
   "config_flow": true,
   "dependencies": ["http"],
-  "documentation": "https://github.com/ollo69/ha-samsungtv-smart",
+  "dhcp": [{ "registered_devices": true }],
+  "documentation": "https://github.com/AndreiArdelean1/ha-samsungtv-smart",
   "integration_type": "device",
-  "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/ollo69/ha-samsungtv-smart/issues",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/AndreiArdelean1/ha-samsungtv-smart/issues",
+  "loggers": ["casttube", "websocket"],
   "requirements": [
-    "websocket-client!=1.4.0,>=0.58.0",
-    "wakeonlan>=2.0.0",
-    "aiofiles>=0.8.0",
-    "casttube>=0.2.1"
+    "casttube>=0.2.1",
+    "wakeonlan>=3.1.0",
+    "websocket-client>=1.8.0"
   ],
-  "version": "0.14.5"
+  "ssdp": [{ "st": "urn:samsung.com:device:RemoteControlReceiver:1" }],
+  "version": "0.0.0"
 }

@@ -1,0 +1,60 @@
+name: Publish Workflow
+
+on:
+  release:
+    types:
+      - published
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get integration information
+        id: information
+        run: |
+          name=$(find custom_components -mindepth 1 -maxdepth 1 -type d -printf "%f\n")
+          if [ "$(printf '%s\n' "$name" | wc -l)" -ne 1 ] || [ -z "$name" ]; then
+            echo "Expected exactly one integration in custom_components, found: $name" >&2
+            exit 1
+          fi
+          echo "name=$name" >> $GITHUB_OUTPUT
+      - name: Adjust version number
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          INTEGRATION: ${{ steps.information.outputs.name }}
+        run: |
+          # A tag such as v0.15.0 gives the version 0.15.0.
+          export VERSION="${TAG_NAME#v}"
+          yq -i -o json '.version = strenv(VERSION)' \
+            "$GITHUB_WORKSPACE/custom_components/$INTEGRATION/manifest.json"
+      - name: Create zip file for the integration
+        shell: bash
+        env:
+          INTEGRATION: ${{ steps.information.outputs.name }}
+        run: |
+          cd "$GITHUB_WORKSPACE/custom_components/$INTEGRATION"
+          # The Apache License requires a copy of it in every distribution.
+          cp "$GITHUB_WORKSPACE/LICENSE" .
+          zip "$INTEGRATION.zip" -r ./
+      - name: Upload the zipfile as a release asset
+        # gh is preinstalled on the runner, so no third-party action needs
+        # the write token.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          INTEGRATION: ${{ steps.information.outputs.name }}
+        run: |
+          gh release upload "$TAG_NAME" "custom_components/$INTEGRATION/$INTEGRATION.zip" \
+            --repo "$GITHUB_REPOSITORY" --clobber

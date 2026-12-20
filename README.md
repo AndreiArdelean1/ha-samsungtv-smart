@@ -1,88 +1,98 @@
-[![](https://img.shields.io/github/release/ollo69/ha-samsungtv-smart/all.svg?style=for-the-badge)](https://github.com/ollo69/ha-samsungtv-smart/releases)
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-orange.svg?style=for-the-badge)](https://github.com/custom-components/hacs)
-[![](https://img.shields.io/github/license/ollo69/ha-samsungtv-smart?style=for-the-badge)](LICENSE)
-[![](https://img.shields.io/badge/MAINTAINER-%40ollo69-red?style=for-the-badge)](https://github.com/ollo69)
-[![](https://img.shields.io/badge/COMMUNITY-FORUM-success?style=for-the-badge)](https://community.home-assistant.io)
+# SamsungTV Smart for Home Assistant
 
-# HomeAssistant - SamsungTV Smart Component
+[![Home Assistant Marketplace custom repository](https://img.shields.io/badge/Marketplace-custom%20repository-blue.svg?style=for-the-badge)](https://www.home-assistant.io/integrations/marketplace/)
+[![Release](https://img.shields.io/github/v/release/AndreiArdelean1/ha-samsungtv-smart?style=for-the-badge)](https://github.com/AndreiArdelean1/ha-samsungtv-smart/releases)
+[![License](https://img.shields.io/github/license/AndreiArdelean1/ha-samsungtv-smart?style=for-the-badge)](LICENSE)
 
-This is a custom component to allow control of SamsungTV devices in [HomeAssistant](https://home-assistant.io).
-Is a modified version of the built-in [samsungtv](https://www.home-assistant.io/integrations/samsungtv/) with some extra
- features.<br/>
-**This plugin is only for 2016+ TVs model!** (maybe all tizen family)
+A custom integration to control Samsung Smart TVs (Tizen, 2016 and newer) in [Home Assistant](https://www.home-assistant.io).
+It is a modified version of the built-in [samsungtv](https://www.home-assistant.io/integrations/samsungtv/) integration
+with extra features.
 
-This project is a fork of the component [SamsungTV Tizen](https://github.com/jaruba/ha-samsungtv-tizen). I added some
-feature like the possibility to configure it using the HA user interface, simplifing the configuration process.
-I also added some code optimizition in the comunication layer using async aiohttp instead of request.
-**Part of the code and documentation available here come from the original project.**<br/>
+This repository is a maintained fork of [ollo69/ha-samsungtv-smart](https://github.com/ollo69/ha-samsungtv-smart),
+which itself started from [SamsungTV Tizen](https://github.com/jaruba/ha-samsungtv-tizen). See [Credits](#credits).
 
-# Additional Features:
+# Features
 
-* Ability to send keys using a native Home Assistant service
-* Ability to send chained key commands using a native Home Assistant service
-* Supports Assistant commands (Google Home, should work with Alexa too, but untested)
+* Finds TVs on your network and follows them when their IP address changes
+* Send keys and chained keys with Home Assistant actions
+* Supports assistant commands (Google Home; Alexa should work too, but is untested)
 * Extended volume control
-* Ability to customize source list at media player dropdown list
-* Cast video URLs to Samsung TV
-* Connect to SmartThings Cloud API for additional features: see TV channel names, see which HDMI source is selected, more key codes to change input source
-* Display logos of TV channels (requires Smartthings enabled) and apps
+* Customizable source list in the media player
+* Cast video URLs and YouTube videos to the TV
+* Art Mode on Frame TVs
+* SmartThings Cloud API for more: TV channel names, the selected HDMI source, picture and sound modes, and more keys
+  to change the input source
+* Logos of TV channels (requires SmartThings) and apps
 
 ![N|Solid](https://i.imgur.com/8mCGZoO.png)
 ![N|Solid](https://i.imgur.com/t3e4bJB.png)
 
 # Installation
 
-### 1. Easy Mode
+### From the Marketplace (Home Assistant 2026.11 and newer)
 
-Install via HACS.
+1. Go to **Settings → Marketplace**.
+2. Add `https://github.com/AndreiArdelean1/ha-samsungtv-smart` as a custom repository with the type **Integration**. Adding a custom repository asks you to sign in
+   with GitHub.
+3. Find **SamsungTV Smart** in the Marketplace and download it.
+4. Restart Home Assistant.
 
-### 2. Manual
+If the original ollo69 version is installed, remove it from the Marketplace (or HACS) before you download this one.
+Your configured TVs stay, because both use the `samsungtv_smart` domain.
 
-Install it as you would do with any homeassistant custom component:
+### By hand
 
-1. Download `custom_components` folder.
-1. Copy the `samsungtv_smart` directory within the `custom_components` directory of your homeassistant installation. The `custom_components` directory resides within your homeassistant configuration directory.
-**Note**: if the custom_components directory does not exist, you need to create it.
-After a correct installation, your configuration directory should look like the following.
-    ```
-    └── ...
-    └── configuration.yaml
-    └── custom_components
-        └── samsungtv_smart
-            └── __init__.py
-            └── media_player.py
-            └── websockets.py
-            └── shortcuts.py
-            └── smartthings.py
-            └── upnp.py
-            └── exceptions.py
-            └── ...
-    ```
+The integration needs Home Assistant 2026.10 or newer. Download `samsungtv_smart.zip` from the
+[latest release](https://github.com/AndreiArdelean1/ha-samsungtv-smart/releases/latest) and unpack it into `custom_components/samsungtv_smart` in your Home Assistant
+configuration folder:
+
+```bash
+mkdir -p custom_components/samsungtv_smart
+cd custom_components/samsungtv_smart
+wget https://github.com/AndreiArdelean1/ha-samsungtv-smart/releases/latest/download/samsungtv_smart.zip
+unzip samsungtv_smart.zip && rm samsungtv_smart.zip
+```
+
+Then restart Home Assistant.
 
 # Configuration
 
 Once the component has been installed, you need to configure it in order to make it work.
-There are two ways of doing so:
-- Using the web interface (Lovelace) [**recommended**]
-- Manually editing the `configuration.yaml` file
+Set up the integration using the Home Assistant web interface. You can optionally supply additional settings in `configuration.yaml`.
 
 **Important**: To complete the configuration procedure properly, you must be sure that your **TV is turned on and
 connected to the LAN (wired or wireless)**. Stay near to your TV during configuration because probably you will need
 to accept the access request that will prompt on your TV screen.
 
-**Note**: To configure the component for using **SmartThings (strongly suggested)** you need to generate an access
-token as explained in [this guide](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md).
+**Subnet/VLAN**
+Samsung SmartTV does not allow WebSocket connections across different subnets or VLANs. If your TV is not on the same subnet as Home Assistant this will fail. It may be possible to bypass this issue by using IP ***Masquerading*** or a ***Proxy***.
+
+**Note**: To use **SmartThings (strongly suggested)**, configure the native Home Assistant SmartThings integration (recommended), or provide a personal access token as explained in [this guide](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md).
 Also make sure your **TV is logged into your SmartThings account** and **registered in SmartThings phone app** before
 starting configuration.
 
+**How the state is updated**: the integration checks the TV on your network every 15 seconds, and the TV's own
+connection reports some changes (such as Art Mode) right away. SmartThings is read every 15 seconds too. If the TV is
+also in Home Assistant's native SmartThings integration, which receives SmartThings changes by push, a change there
+refreshes this integration within seconds, and the regular SmartThings check slows to once a minute as a safety net.
+
 ### Option A: Configuration using the web UI [**recommended**]
 
-1. From the Home Assistant front-end, navigate to 'Configuration' then 'Integrations'. Click `+` button in botton right corner,
-search '**SamsungTV Smart**' and click 'Configure'.
-2. In the configuration mask, enter the IP address of the TV, the name for the Entity and the SmartThings personal
-access token (if created) and then click 'Submit'
+[![Add the SamsungTV Smart integration to your Home Assistant.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=samsungtv_smart)
+
+Turned-on TVs on your network are usually discovered: they show up under **Discovered** in Settings > Devices &
+services, with their address and name filled in. Click **Add** and continue from step 2. Otherwise:
+
+1. In Home Assistant, go to Settings > Devices & services > Add integration and search for **SamsungTV Smart**.
+2. Enter the TV's IP address and entity name. To enable SmartThings, select an existing native SmartThings entry or enter a personal access token, not both. Then click 'Submit'.
 3. **Important**: look for your TV screen and confirm **immediately** with OK if a popup appear.
 4. Congrats! You're all set!
+
+If a configured TV gets a new IP address, Home Assistant picks it up when it sees the TV on the network again.
+
+If SmartThings rejects your personal access token (for example because it expired or was revoked), Home Assistant shows
+a **Reconfigure** prompt for the TV under Settings > Devices & services: enter a new token there, or select a native
+SmartThings entry to take the token from.
 
 **Note**: be sure that your TV and HA are connected to the same VLAN. Websocket connection through different VLAN normally
 not work because not supported by Samsung TV.
@@ -96,8 +106,7 @@ You can still use `configuration.yaml` to set the additional parameter as explai
 
 ## Configuration options
 
-From the Home Assistant front-end, navigate to 'Configuration' then 'Integrations'. Identify the '**SamsungTV Smart**'
-integration configured for your TV and click the `OPTIONS` button.<br/>
+In Home Assistant, go to Settings > Devices & services, find the **SamsungTV Smart** integration entry for your TV and open its configuration options.<br/>
 Here you can change the following options:
 
 - **Use SmartThings TV Status information**<br/>
@@ -122,8 +131,8 @@ TV Channel Number will also be attached to the end of the media title (when appl
 
 - **Logo options**<br/>
 The background color and channel / service logo preference to use, example: "white-color" (background: white, logo: color).<br/>
-Supported values: "none", "white-color", "dark-white", "blue-color", "blue-white", "darkblue-white", "transparent-color", "transparent-white"<br/>
-Default value: "white-color" (background: white, logo: color)<br/>
+Supported options: Disabled, White background (color logo), Blue background (color or white logo), Dark background (white logo), and Transparent background (color or white logo).<br/>
+Default value: White background, Color logo<br/>
 Notice that your logo is missing or outdated? In case of a missing TV channel logo also make sure you have Smartthings enabled.
 This is required for the component to know the name of the TV channel.<br/>
 Check guide [here](https://github.com/jaruba/ha-samsungtv-tizen/blob/master/Logos.md)
@@ -139,14 +148,14 @@ You can add new logo images in this folder, using the following rules for logo f
   - must be in `png` format (suggested size is 400x400 pixels)
 
 - **Applications list load mode at startup**<br/>
-Possible values: `All Apps`, `Default Apps` and `Not Load`<br/>
+Possible values: `All Apps` (default), `Default Apps` and `Not Load`<br/>
 This option determine the mode application list is automatic generated.<br>
 With `All Apps` the list will contain all apps installed on the TV, with `Default Apps` will be generated a minimal list
 with only the most common application, with `Not Load` application list will be empty.<br/>
 **Note: If a custom `Application List` in config options is defined this option is not available.**<br>
 
 - **Method used to turn on TV**<br/>
-Possible values: `WOL Packet` and `SmartThings`<br/>
+Possible values: `WOL Packet` (default) and `SmartThings`<br/>
 **This option is available only if SmartThings is configured.**
 WOL Packet is better when TV use wired connection.<br/>
 SmartThings normally work only when TV use wireless connection.<br/>
@@ -157,7 +166,7 @@ Selecting this option and clicking submit a new options menu is opened containin
 ### Advanced options
 
 - **Applications launch method used**<br/>
-Possible values: `Control Web Socket Channel`, `Remote Web Socket Channel` and `Rest API Call`<br/>
+Possible values: `Control Web Socket Channel` (default), `Remote Web Socket Channel` and `Rest API Call`<br/>
 This option determine the mode used to launch applications.<br/>
 Use `Rest API Call` only if the other 2 methods do not work.<br/>
 
@@ -180,7 +189,7 @@ This can be any available `binary_sensor` that can better determinate the status
 because this method is already implemented by the integration.</br>
 
 - **Use volume mute status to detect fake power ON**<br/>
-(default = True)<br/>
+(default = False)<br/>
 When enabled try to detect fake power on based on the Volume mute state, based on the assumption that when the
 TV is powered on the volume is always unmuted.<br/>
 
@@ -217,7 +226,7 @@ Default value:<br/>
     2| HDMI: KEY_HDMI
 ```
 
-If SmartThings is [configured](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md) and the
+If SmartThings is [configured](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md) and the
 source_list not, the component will try to identify and configure automatically the sources configured on the TV with
 the relative associated names (new feature, tested on QLed TV). The created list is available in the HA log file.<br/>
 You can also chain KEYS, example:
@@ -230,7 +239,7 @@ And even add delays (in milliseconds) between sending KEYS, example:<br/>
     1| TV: KEY_SOURCES+500+KEY_ENTER
 ```
 
-Resources: [key codes](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Key_codes.md) / [key patterns](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Key_chaining.md)<br/>
+Resources: [key codes](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Key_codes.md) / [key patterns](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Key_chaining.md)<br/>
 **Warning: changing input source with voice commands only works if you set the device name in `source_list` as one of
 the whitelisted words that can be seen on [this page](https://web.archive.org/web/20181218120801/https://developers.google.com/actions/reference/smarthome/traits/modes#mode-settings)
 (under "Mode Settings")**<br/>
@@ -241,9 +250,9 @@ This contains the APPS visible sources in the dropdown list in media player UI.<
 You can configure the pair list `Name: Key` using the yaml editor in the option page. If an application list is present in
 `configuration.yaml`, it will be imported in the options the first time that the integration is loaded.<br/>
 
-If the `Application list` is not manually configured, during startup the integration will try to automatically generate a list
-of available application and a log message is generated with the content of the list. This list can be used to create a manual
-list following [app_list guide](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/App_list.md). Automatic list
+If the `Application list` is not manually configured, the integration will try to automatically generate a list
+of available applications. Enable **Dump apps list on log file at startup** to log the installed applications at Info level. This list can be used to create a manual
+list following [app_list guide](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/App_list.md). Automatic list
 generation not work with some TV models.<br/>
 
 Example value:
@@ -277,6 +286,10 @@ Example value:
     2| Eurosport: 20@TV
     3| TLC: 21@HDMI
 ```
+
+Digital sub-channels are written with a dot or a dash between the two numbers, like `7.1` or `7-1`. With SmartThings
+the value is sent as it is; without it, the integration presses the digits with the remote's "-" key (`KEY_PLUS100`)
+between them.
 
 ## Custom configuration parameters
 
@@ -314,13 +327,13 @@ in application options and not used anymore, so after first import can be remove
 (json)(Optional)<br/>
 This contains the KEYS visible sources in the dropdown list in media player UI.<br/>
 Default value: '{"TV": "KEY_TV", "HDMI": "KEY_HDMI"}'<br/>
-If SmartThings is [configured](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md) and the
+If SmartThings is [configured](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md) and the
 source_list not, the component will try to identify and configure automatically the sources configured on the TV with
 the relative associated names (new feature, tested on QLed TV). The created list is available in the HA log file.<br/>
 You can also chain KEYS, example: '{"TV": "KEY_SOURCES+KEY_ENTER"}'<br/>
 And even add delays (in milliseconds) between sending KEYS, example:<br/>
     '{"TV": "KEY_SOURCES+500+KEY_ENTER"}'<br/>
-Resources: [key codes](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Key_codes.md) / [key patterns](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Key_chaining.md)<br/>
+Resources: [key codes](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Key_codes.md) / [key patterns](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Key_chaining.md)<br/>
 **Warning: changing input source with voice commands only works if you set the device name in `source_list` as one of
 the whitelisted words that can be seen on [this page](https://web.archive.org/web/20181218120801/https://developers.google.com/actions/reference/smarthome/traits/modes#mode-settings)
 (under "Mode Settings")**<br/>
@@ -329,8 +342,11 @@ the whitelisted words that can be seen on [this page](https://web.archive.org/we
 (json)(Optional)<br/>
 This contains the APPS visible sources in the dropdown list in media player UI.<br/>
 Default value: AUTOGENERATED<br/>
-If the `app_list` is not manually configured, during startup is generated a file in the custom component folder with the
-list of all available applications. This list can be used to create a manual list following [app_list guide](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/App_list.md)<br/>
+If the `app_list` is not manually configured, the integration tries to generate it automatically at startup.
+TVs from 2020 on don't send their list of installed apps. For them the integration checks which of the common apps
+(Netflix, YouTube, Prime Video, Disney+, Spotify and others) are installed, so those still appear. Add other apps to
+`app_list` yourself.
+Enable **Dump apps list on log file at startup** to log the installed applications. This list can be used to create a manual list following [app_list guide](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/App_list.md)<br/>
 Example value: '{"Netflix": "11101200001", "YouTube": "111299001912", "Spotify": "3201606009684"}'<br/>
 Known lists of App IDs: [List 1](https://github.com/tavicu/homebridge-samsung-tizen/issues/26#issuecomment-447424879),
 [List 2](https://github.com/Ape/samsungctl/issues/75#issuecomment-404941201)<br/>
@@ -352,15 +368,15 @@ For this reason should be removed from `configuration.yaml`.
 - **api_key:**<br/>
 (string)(Optional) (obsolete/not used from v0.3.16 - configuration from yaml is not allowed)<br/>
 API Key for the SmartThings Cloud API, this is optional but adds better state handling on, off, channel name, hdmi source,
-and a few new keys: `ST_TV`, `ST_HDMI1`, `ST_HDMI2`, `ST_HDMI3`, etc. (see more at [SmartThings Keys](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md#smartthings-keys))<br/>
-Read [How to get an API Key for SmartThings](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md)<br/>
+and a few new keys: `ST_TV`, `ST_HDMI1`, `ST_HDMI2`, `ST_HDMI3`, etc. (see more at [SmartThings Keys](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md#smartthings-keys))<br/>
+Read [How to get an API Key for SmartThings](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md)<br/>
 This parameter can also be provided during the component configuration using the user interface.<br/>
 **Note: this parameter is used only during initial configuration and then stored in the registry. It's not possible to change the value after that the component is configured. To change the value you must delete the integration from UI.**<br/>
 
 - **device_id:**<br/>
 (string)(Optional) (obsolete/not used from v0.3.16 - configuration from yaml is not allowed)<br/>
 Device ID for the SmartThings Cloud API. This is optional, to be used only if component fails to automatically determinate it.
-Read [SmartThings Device ID](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md#smartthings-device-id)
+Read [SmartThings Device ID](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md#smartthings-device-id)
 to understand how identify the correct value to use.<br/>
 This parameter will be requested during component configuration from user interface when required.<br/>
 **Note: this parameter is used only during initial configuration and then stored in the registry. It's not possible to
@@ -402,7 +418,7 @@ Example update_custom_ping_url: "http://192.168.1.77:9197/dmr"<br/>
 This option is `True` by default. In some cases (if numerical IDs are used when setting `app_list`) HTTP polling will
 be used (1 request per app) to get the running app.<br/>
 This is a lengthy task that some may want to disable, you can do so by setting this option to `False`.<br/>
-For more information about how we get the running app, read the [app_list guide](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/App_list.md).<br/>
+For more information about how we get the running app, read the [app_list guide](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/App_list.md).<br/>
 
 # Usage
 
@@ -413,7 +429,7 @@ For more information about how we get the running app, read the [app_list guide]
 * Volume up on `SAMSUNG-TV-NAME-HERE` (increases volume by 1)
 * Volume down on `SAMSUNG-TV-NAME-HERE` (decreases volume by 1)
 * Set volume to 50 on `SAMSUNG-TV-NAME-HERE` (sets volume to 50 out of 100)
-* Mute `SAMSUNG-TV-NAME-HERE` (sets volume to 0)
+* Mute `SAMSUNG-TV-NAME-HERE` (mutes the sound)
 * Change input source to `DEVICE-NAME-HERE` on `SAMSUNG-TV-NAME-HERE` (only works if `DEVICE-NAME-HERE` is a whitelisted word from [this page](https://web.archive.org/web/20181218120801/https://developers.google.com/actions/reference/smarthome/traits/modes) under "Mode Settings")
 
 (if you find more supported voice commands, please create an issue so I can add them here)
@@ -428,7 +444,7 @@ service: media_player.play_media
 {
   "entity_id": "media_player.samsungtv",
   "media_content_type": "url",
-  "media_content_id": "FILE_URL",
+  "media_content_id": "FILE_URL"
 }
 ```
 Replace `FILE_URL` with the url of your file
@@ -444,7 +460,7 @@ service: media_player.play_media
   "entity_id": "media_player.samsungtv",
   "media_content_type": "url",
   "media_content_id": "YOUTUBE_URL",
-  "enqueue": "play",
+  "enqueue": "play"
 }
 ```
 Replace `YOUTUBE_URL` with the url of the video you want to play
@@ -464,7 +480,7 @@ service: media_player.play_media
   "media_content_id": "KEY_CODE"
 }
 ```
-**Note**: Change "KEY_CODE" by desired [key_code](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Key_codes.md). (also works with key chaining and SmartThings keys: ST_TV, ST_HDMI1, ST_HDMI2, ST_HDMI3, etc. / see more at [SmartThings Keys](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md#smartthings-keys))
+**Note**: Change "KEY_CODE" by desired [key_code](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Key_codes.md). (also works with key chaining and SmartThings keys: ST_TV, ST_HDMI1, ST_HDMI2, ST_HDMI3, etc. / see more at [SmartThings Keys](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md#smartthings-keys))
 
 Script example:
 ```
@@ -491,13 +507,13 @@ service: media_player.play_media
 }
 ```
 
-**Note**: Change "KEY_CODE" by desired [key_code](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Key_codes.md) and <hold_time> with a valid numeric value in milliseconds (this also works with key chaining but not with SmartThings keys).
+**Note**: Change "KEY_CODE" by desired [key_code](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Key_codes.md) and <hold_time> with a valid numeric value in milliseconds (this also works with key chaining but not with SmartThings keys).
 
 ***Key Chaining Patterns***
 ---------------
 Key chaining is also supported, which means a pattern of keys can be set by delimiting the keys with the "+" symbol, delays can also be set in milliseconds between the "+" symbols.
 
-[See the list of known Key Chaining Patterns](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Key_chaining.md)
+[See the list of known Key Chaining Patterns](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Key_chaining.md)
 
 
 ***Open Browser Page***
@@ -564,6 +580,9 @@ service: samsungtv_smart.select_picture_mode
 
 **Note**: You can get list of valid `picture_mode` in the `picture_mode_list` state attribute
 
+TVs linked to SmartThings also get a **Picture mode** select entity, which shows the current mode and changes it
+from the dashboard or from automations (`select.select_option`). It is unavailable while the TV is off.
+
 
 ***Set Art Mode (for TV that support it)***
 ---------------
@@ -578,18 +597,34 @@ service: samsungtv_smart.set_art_mode
 }
 ```
 
-# Be kind!
-If you like the component, why don't you support me by buying me a coffe?
-It would certainly motivate me to further improve this work.
+# Contributing
 
-[![Buy me a coffe!](https://www.buymeacoffee.com/assets/img/custom_images/black_img.png)](https://www.buymeacoffee.com/ollo69)
+Pull requests are welcome. For a new feature, open an issue first so we can agree on the approach.
 
-Credits
--------
+```bash
+pip install -r requirements_test.txt
+ruff check . && ruff format --check .
+pytest
+```
 
-This integration is developed by [Ollo69][ollo69] based on integration [SamsungTV Tizen][samsungtv_tizen].<br/>
-Original SamsungTV Tizen integration was developed by [jaruba][jaruba].<br/>
-Logo support is based on [jaruba channels-logo][channels-logo] and was developed with the support of [Screwdgeh][Screwdgeh].<br/>
+The tests run the integration in a real Home Assistant instance, with the TV's APIs mocked. `requirements.txt` and
+the dev container (`scripts/develop`) run Home Assistant with the integration loaded.
+
+### Releasing
+
+Publish a GitHub release with a tag such as `v0.15.0`. The **Publish Workflow** writes the version (without the `v`)
+into `manifest.json` and attaches `samsungtv_smart.zip` to the release.
+
+# Credits
+
+This integration was developed by [Ollo69][ollo69], based on [SamsungTV Tizen][samsungtv_tizen] by [jaruba][jaruba].
+Logo support is based on [jaruba's channel-logos][channels-logo] and was developed with the support of
+[Screwdgeh][Screwdgeh]. This fork also includes fixes from pull requests opened on the original repository; each merge
+commit names the pull request and its author. Thanks to all of them.
+
+If you'd like to support the original author, you can [buy Ollo69 a coffee](https://www.buymeacoffee.com/ollo69).
+
+This integration isn't made, endorsed or supported by Samsung. Use it at your own risk.
 
 [ollo69]: https://github.com/ollo69
 [samsungtv_tizen]: https://github.com/jaruba/ha-samsungtv-tizen
