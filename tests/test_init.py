@@ -82,7 +82,7 @@ async def test_yaml_settings_and_diagnostics(
         {DOMAIN: [{CONF_HOST: HOST, "broadcast_address": "192.0.2.255"}]},
     )
     await hass.async_block_till_done()
-    assert entry.runtime_data["broadcast_address"] == "192.0.2.255"
+    assert entry.runtime_data.config["broadcast_address"] == "192.0.2.255"
 
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     text = str(diagnostics)

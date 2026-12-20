@@ -12,7 +12,7 @@ from time import sleep
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
+from aiohttp import ClientSession
 from homeassistant.components import media_source
 from homeassistant.components.media_player import (
     ATTR_MEDIA_ENQUEUE,
@@ -27,9 +27,7 @@ from homeassistant.components.media_player.browse_media import (
     async_process_play_media_url,
 )
 from homeassistant.const import (
-    CONF_API_KEY,
     CONF_BROADCAST_ADDRESS,
-    CONF_DEVICE_ID,
     CONF_HOST,
     CONF_PORT,
     CONF_SERVICE,
@@ -50,13 +48,13 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.service import CONF_SERVICE_ENTITY_ID, async_call_from_config
 from homeassistant.helpers.storage import STORAGE_DIR
-from homeassistant.util import Throttle, dt as dt_util
+from homeassistant.util import dt as dt_util
 from homeassistant.util.async_ import run_callback_threadsafe
 import voluptuous as vol
 from wakeonlan import send_magic_packet
 from websocket import WebSocketException, WebSocketTimeoutException
 
-from . import SamsungTVConfigEntry, get_smartthings_api_key
+from . import SamsungTVConfigEntry
 from .api.samsungcast import CastTubeNotSupported, SamsungCastTube
 from .api.samsungws import (
     DEFAULT_APP_TYPE,
@@ -68,7 +66,7 @@ from .api.samsungws import (
     SamsungTVAsyncRest,
     SamsungTVWS,
 )
-from .api.smartthings import SmartThingsTV, STStatus
+from .api.smartthings import STStatus
 from .api.upnp import SamsungUPnP
 from .const import (
     CONF_APP_LAUNCH_METHOD,
@@ -82,13 +80,11 @@ from .const import (
     CONF_POWER_ON_METHOD,
     CONF_SHOW_CHANNEL_NR,
     CONF_SOURCE_LIST,
-    CONF_ST_ENTRY_UNIQUE_ID,
     CONF_SYNC_TURN_OFF,
     CONF_SYNC_TURN_ON,
     CONF_TOGGLE_ART_MODE,
     CONF_USE_LOCAL_LOGO,
     CONF_USE_MUTE_CHECK,
-    CONF_USE_ST_CHANNEL_INFO,
     CONF_USE_ST_STATUS_INFO,
     CONF_WOL_REPEAT,
     CONF_WS_NAME,
@@ -108,6 +104,7 @@ from .const import (
     PowerOnMethod,
     signal_config_entity,
 )
+from .coordinator import SmartThingsCoordinator
 from .entity import SamsungTVEntity
 from .logo import LOGO_OPTION_DEFAULT, LocalImageUrl, Logo, LogoOption
 
@@ -145,7 +142,6 @@ TV_MODE_ART = "art"
 TV_MODE_TV = "tv"
 POWER_STATE_TIMEOUT = 2
 ST_APP_SEPARATOR = "/"
-ST_UPDATE_TIMEOUT = 5
 
 YT_APP_IDS = ("111299001912", "9Ur5IzDKqV.TizenYouTube")
 YT_VIDEO_QS = "v"
@@ -168,8 +164,6 @@ SUPPORT_SAMSUNGTV_SMART = (
     | MediaPlayerEntityFeature.STOP
 )
 
-MIN_TIME_BETWEEN_ST_UPDATE = timedelta(seconds=5)
-ST_API_KEY_UPDATE_INTERVAL = timedelta(minutes=30)
 SCAN_INTERVAL = timedelta(seconds=15)
 
 _LOGGER = logging.getLogger(__name__)
@@ -185,7 +179,7 @@ async def async_setup_entry(
     # session used by aiohttp
     session = async_get_clientsession(hass)
     local_logo_path = hass.data.get(DOMAIN, {}).get(LOCAL_LOGO_PATH)
-    config = entry.runtime_data
+    config = entry.runtime_data.config
 
     logo_file = hass.config.path(STORAGE_DIR, f"{DOMAIN}_logo_paths")
 
@@ -204,6 +198,7 @@ async def async_setup_entry(
                 update_token_func,
                 logo_file,
                 local_logo_path,
+                entry.runtime_data.st_coordinator,
             )
         ],
         True,
@@ -267,6 +262,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         update_token_func: Callable[[str, str], None],
         logo_file: str,
         local_logo_path: str | None,
+        st_coordinator: SmartThingsCoordinator | None = None,
     ) -> None:
         """Initialize the Samsung device."""
 
@@ -324,7 +320,6 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         # config options reloaded on change
         self._use_st_status: bool = True
-        self._use_channel_info: bool = True
         self._use_mute_check: bool = False
         self._show_channel_number: bool = False
 
@@ -357,30 +352,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         # upnp initialization
         self._upnp = SamsungUPnP(host=self._host, session=session)
 
-        # smartthings initialization
-        st_entry_uniqueid: str | None = config.get(CONF_ST_ENTRY_UNIQUE_ID)
-
-        def api_key_callback() -> str | None:
-            """Get new api key and update config entry with the new token."""
-            return self._update_smartthing_token(st_entry_uniqueid, update_token_func)
-
-        self._st = None
-        self._st_own_token = st_entry_uniqueid is None
-        self._st_reauth_started = False
-        self._st_api_key = config.get(CONF_API_KEY)
-        device_id = config.get(CONF_DEVICE_ID)
-        if self._st_api_key and device_id:
-            use_callbck: bool = st_entry_uniqueid is not None
-            self._st = SmartThingsTV(
-                api_key=self._st_api_key,
-                device_id=device_id,
-                use_channel_info=True,
-                session=session,
-                api_key_callback=api_key_callback if use_callbck else None,
-            )
+        # smartthings: polled by the coordinator, shared with the other entities
+        self._st_coordinator = st_coordinator
+        self._st = st_coordinator.st if st_coordinator else None
 
         self._st_error_count = 0
-        self._st_last_exc = None
         self._setvolumebyst = False
 
         # logo control initializzation
@@ -397,27 +373,6 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         # update config options for first time
         self._update_config_options(True)
-
-    @Throttle(ST_API_KEY_UPDATE_INTERVAL)
-    @callback
-    def _update_smartthing_token(
-        self, st_unique_id: str, update_token_func: Callable[[str, str], None]
-    ) -> str | None:
-        """Update the smartthing token when change on native integration."""
-        _LOGGER.debug("Trying to update smartthing access token")
-        if not (new_token := get_smartthings_api_key(self.hass, st_unique_id)):
-            _LOGGER.warning(
-                "Failed to retrieve SmartThings integration access token,"
-                " using last available"
-            )
-            return self._st_api_key
-
-        if new_token != self._st_api_key:
-            _LOGGER.info("SmartThings access token updated")
-            update_token_func(new_token, CONF_API_KEY)
-            self._st_api_key = new_token
-
-        return self._st_api_key
 
     async def async_added_to_hass(self):
         """Set config parameter when add to hass."""
@@ -437,6 +392,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             run_callback_threadsafe(self.hass.loop, self._status_changed_callback)
 
         self._ws.register_status_callback(update_status_callback)
+        if self._st_coordinator:
+            # show new SmartThings data at once, between the local status checks
+            self.async_on_remove(
+                self._st_coordinator.async_add_listener(self._handle_st_update)
+            )
         await self.hass.async_add_executor_job(self._ws.start_poll)
 
     async def async_will_remove_from_hass(self):
@@ -503,17 +463,27 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         """Update config options."""
         self._load_tv_lists(first_load)
         self._use_st_status = self._get_option(CONF_USE_ST_STATUS_INFO, True)
-        self._use_channel_info = self._get_option(CONF_USE_ST_CHANNEL_INFO, True)
         self._use_mute_check = self._get_option(CONF_USE_MUTE_CHECK, False)
         self._show_channel_number = self._get_option(CONF_SHOW_CHANNEL_NR, False)
         self._ws.update_app_list(self._app_list)
         self._ws.set_ping_port(self._get_option(CONF_PING_PORT, 0))
 
     @callback
+    def _handle_st_update(self) -> None:
+        """Show the SmartThings data the coordinator just read."""
+        self.async_write_ha_state()
+
+    @callback
     def _status_changed_callback(self):
         """Called when status changed."""
         _LOGGER.debug("status_changed_callback called")
         self.async_schedule_update_ha_state(True)
+        if self._st_coordinator:
+            self._entry.async_create_background_task(
+                self.hass,
+                self._st_coordinator.async_request_refresh(),
+                f"{DOMAIN} SmartThings refresh",
+            )
 
     def _get_option(self, param, default=None):
         """Get option from entity configuration."""
@@ -920,12 +890,13 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             self._st_error_count += 1
             if self._st_error_count == MAX_ST_ERROR_COUNT:
                 msg_chk = "Check connection status with TV on the phone App"
-                if self._st_last_exc is not None:
+                coordinator = self._st_coordinator
+                if coordinator and not coordinator.last_update_success:
                     _LOGGER.error(
                         "%s - Error refreshing from SmartThings. %s. Error: %s",
                         self.entity_id,
                         msg_chk,
-                        self._st_last_exc,
+                        coordinator.last_exception,
                     )
                 else:
                     _LOGGER.warning(
@@ -956,52 +927,13 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         return self._device_info
 
-    @Throttle(MIN_TIME_BETWEEN_ST_UPDATE)
-    async def _async_st_update(self, **kwargs) -> bool | None:
-        """Update SmartThings state of device."""
-        try:
-            async with asyncio.timeout(ST_UPDATE_TIMEOUT):
-                await self._st.async_device_update(self._use_channel_info)
-        except (TimeoutError, ClientConnectionError, ClientResponseError) as exc:
-            _LOGGER.debug("%s - SmartThings error: [%s]", self.entity_id, exc)
-            self._st_last_exc = exc
-            if isinstance(exc, ClientResponseError) and exc.status == 401:
-                self._async_st_token_rejected()
-            return False
-
-        self._st_last_exc = None
-        self._st_reauth_started = False
-        return True
-
-    @callback
-    def _async_st_token_rejected(self) -> None:
-        """Ask for a new SmartThings token when the current one is rejected."""
-        if self._st_reauth_started:
-            return
-        self._st_reauth_started = True
-        if not self._st_own_token:
-            # the native SmartThings integration refreshes and re-authenticates
-            # its own token
-            _LOGGER.warning(
-                "%s - SmartThings rejected the token of the SmartThings integration:"
-                " check that integration",
-                self.entity_id,
-            )
-            return
-        _LOGGER.warning(
-            "%s - SmartThings rejected the access token: enter a new one",
-            self.entity_id,
-        )
-        self._entry.async_start_reauth(self.hass)
-
     async def async_update(self):
         """Update state of device."""
 
-        # Required to get source and media title
+        # SmartThings data (source and media title) comes from the coordinator
         st_error: bool | None = None
-        if self._st:
-            if (st_update := await self._async_st_update()) is not None:
-                st_error = not st_update
+        if self._st_coordinator:
+            st_error = not self._st_coordinator.last_update_success
 
         result = await self._check_status()
         if not self._started_up or not result:

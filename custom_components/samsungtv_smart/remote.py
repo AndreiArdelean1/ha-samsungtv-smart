@@ -38,7 +38,7 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the Samsung TV from a config entry."""
-    async_add_entities([SamsungTVRemote(entry.runtime_data, entry.entry_id)])
+    async_add_entities([SamsungTVRemote(entry.runtime_data.config, entry.entry_id)])
 
 
 class SamsungTVRemote(SamsungTVEntity, RemoteEntity):

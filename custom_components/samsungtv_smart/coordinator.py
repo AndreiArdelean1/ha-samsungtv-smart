@@ -1,0 +1,126 @@
+"""SmartThings data of a SamsungTV, shared by its entities."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta
+import logging
+from typing import Any
+
+from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_API_KEY, CONF_DEVICE_ID
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .api.smartthings import SmartThingsTV
+from .const import CONF_ST_ENTRY_UNIQUE_ID, CONF_USE_ST_CHANNEL_INFO, DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+ST_UPDATE_INTERVAL = timedelta(seconds=15)
+# a requested refresh runs at once, then at most once in this many seconds
+ST_REFRESH_COOLDOWN = 5
+ST_UPDATE_TIMEOUT = 5
+# how often the SmartThings integration's token is read again
+ST_API_KEY_UPDATE_INTERVAL = timedelta(minutes=30)
+
+
+class SmartThingsCoordinator(DataUpdateCoordinator[None]):
+    """Poll a TV's SmartThings status; entities read it from `st`."""
+
+    config_entry: ConfigEntry
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        config: dict[str, Any],
+        session: ClientSession,
+    ) -> None:
+        """Initialize the coordinator."""
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} SmartThings {entry.title}",
+            update_interval=ST_UPDATE_INTERVAL,
+            request_refresh_debouncer=Debouncer(
+                hass, _LOGGER, cooldown=ST_REFRESH_COOLDOWN, immediate=True
+            ),
+        )
+        self._api_key: str = config[CONF_API_KEY]
+        self._st_entry_unique_id: str | None = config.get(CONF_ST_ENTRY_UNIQUE_ID)
+        self._token_warning_logged = False
+        self._next_token_check: datetime | None = None
+        self.st = SmartThingsTV(
+            api_key=self._api_key,
+            device_id=config[CONF_DEVICE_ID],
+            use_channel_info=True,
+            session=session,
+            api_key_callback=None if self.own_token else self._get_api_key,
+        )
+
+    @property
+    def own_token(self) -> bool:
+        """Return True for a token the user entered, not the SmartThings entry's."""
+        return self._st_entry_unique_id is None
+
+    def _get_api_key(self) -> str:
+        """Return the SmartThings integration's token, saving it when it changed."""
+        # late import: the package imports this module
+        from . import get_smartthings_api_key  # noqa: PLC0415
+
+        now = dt_util.utcnow()
+        if self._next_token_check and now < self._next_token_check:
+            return self._api_key
+        self._next_token_check = now + ST_API_KEY_UPDATE_INTERVAL
+        new_token = get_smartthings_api_key(self.hass, self._st_entry_unique_id)
+        if not new_token:
+            _LOGGER.warning(
+                "Failed to retrieve SmartThings integration access token,"
+                " using last available"
+            )
+            return self._api_key
+        if new_token != self._api_key:
+            _LOGGER.info("SmartThings access token updated")
+            self._api_key = new_token
+            self.hass.config_entries.async_update_entry(
+                self.config_entry,
+                data={**self.config_entry.data, CONF_API_KEY: new_token},
+            )
+        return self._api_key
+
+    async def _async_update_data(self) -> None:
+        """Read the TV's status from SmartThings."""
+        use_channel_info = self.config_entry.options.get(CONF_USE_ST_CHANNEL_INFO)
+        if use_channel_info is None:
+            use_channel_info = True
+        try:
+            async with asyncio.timeout(ST_UPDATE_TIMEOUT):
+                await self.st.async_device_update(use_channel_info)
+        except ClientResponseError as exc:
+            if exc.status == 401:
+                if self.own_token:
+                    # Home Assistant asks the user for a new token
+                    raise ConfigEntryAuthFailed(
+                        "SmartThings rejected the access token"
+                    ) from exc
+                # read the integration's token again at the next request
+                self._next_token_check = None
+                if not self._token_warning_logged:
+                    # the SmartThings integration refreshes and re-authenticates
+                    # its own token
+                    _LOGGER.warning(
+                        "SmartThings rejected the token of the SmartThings"
+                        " integration used by %s: check that integration",
+                        self.config_entry.title,
+                    )
+                    self._token_warning_logged = True
+            raise UpdateFailed(f"SmartThings error: {exc}") from exc
+        except (TimeoutError, ClientConnectionError) as exc:
+            raise UpdateFailed(f"SmartThings not reachable: {exc!r}") from exc
+        self._token_warning_logged = False

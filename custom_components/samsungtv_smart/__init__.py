@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import ClientError, ClientResponseError, ClientSession
 from homeassistant.components import persistent_notification
@@ -29,6 +30,7 @@ from homeassistant.const import (
     Platform,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import STORAGE_DIR
@@ -86,11 +88,22 @@ DEVICE_INFO = {
     ATTR_DEVICE_OS: "OS",
 }
 
+if TYPE_CHECKING:
+    from .coordinator import SmartThingsCoordinator
+
 SAMSMART_PLATFORM = [Platform.MEDIA_PLAYER, Platform.REMOTE, Platform.SELECT]
 
-# The entry's configuration: its data, with the extra settings from
-# configuration.yaml on top.
-type SamsungTVConfigEntry = ConfigEntry[dict[str, Any]]
+
+@dataclass
+class SamsungTVData:
+    """Data of a configured TV."""
+
+    # the entry's data with the settings from configuration.yaml
+    config: dict[str, Any]
+    st_coordinator: SmartThingsCoordinator | None = None
+
+
+type SamsungTVConfigEntry = ConfigEntry[SamsungTVData]
 
 SAMSMART_SCHEMA = {
     vol.Optional(CONF_SOURCE_LIST, default=DEFAULT_SOURCE_LIST): cv.string,
@@ -610,7 +623,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungTVConfigEntry) ->
     for attr, value in _get_yaml_config(hass, entry.entry_id).items():
         if value:
             config[attr] = value
-    entry.runtime_data = config
+    st_coordinator = None
+    if config.get(CONF_API_KEY) and config.get(CONF_DEVICE_ID):
+        # late import: the coordinator imports this module
+        from .coordinator import SmartThingsCoordinator  # noqa: PLC0415
+
+        st_coordinator = SmartThingsCoordinator(
+            hass, entry, config, async_get_clientsession(hass)
+        )
+        # errors don't stop the setup: the TV is still controlled locally
+        await st_coordinator.async_refresh()
+    entry.runtime_data = SamsungTVData(config, st_coordinator)
 
     entry.async_on_unload(entry.add_update_listener(_update_listener))
 
