@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 import logging
+import re
 from time import sleep
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -127,6 +128,9 @@ MAX_ST_ERROR_COUNT = 4
 MEDIA_TYPE_BROWSER = "browser"
 MEDIA_TYPE_KEY = "send_key"
 MEDIA_TYPE_TEXT = "send_text"
+# a channel number, or a digital sub-channel as major and minor number: 7.1 or 7-1
+CHANNEL_RE = re.compile(r"[0-9]+(?:[.-][0-9]+)?")
+KEY_SUB_CHANNEL = "KEY_PLUS100"
 POWER_OFF_DELAY = 20
 POWER_ON_DELAY = 20
 DEVICE_INFO_RETRY = timedelta(seconds=60)
@@ -831,7 +835,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             await self._st.async_send_command("stepchannel", "down")
         elif source_key.startswith("ST_CH"):
             ch_num = source_key.replace("ST_CH", "")
-            if ch_num.isdigit():
+            if CHANNEL_RE.fullmatch(ch_num):
                 await self._st.async_send_command("selectchannel", ch_num)
         elif source_key in ["ST_MUTE", "ST_UNMUTE"]:
             await self._st.async_send_command(
@@ -1635,10 +1639,8 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         if len(channel_cmd) > 1:
             channel_source = channel_cmd[1]
 
-        try:
-            cv.positive_int(channel_no)
-        except vol.Invalid:
-            _LOGGER.error("Channel must be positive integer")
+        if not CHANNEL_RE.fullmatch(channel_no):
+            _LOGGER.error("Channel must be a number, or a sub-channel like 7.1")
             return False
 
         if not await self._async_set_channel_source(channel_source):
@@ -1649,7 +1651,10 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         def send_digit():
             for digit in channel_no:
-                self.send_command("KEY_" + digit)
+                # the remote's "-" key separates a sub-channel's numbers
+                self.send_command(
+                    "KEY_" + digit if digit.isdigit() else KEY_SUB_CHANNEL
+                )
                 sleep(KEYPRESS_DEFAULT_DELAY)
             self.send_command("KEY_ENTER")
 

@@ -282,6 +282,10 @@ Example value:
     3| TLC: 21@HDMI
 ```
 
+Digital sub-channels are written with a dot or a dash between the two numbers, like `7.1` or `7-1`. With SmartThings
+the value is sent as it is; without it, the integration presses the digits with the remote's "-" key (`KEY_PLUS100`)
+between them.
+
 ## Custom configuration parameters
 
 You can configure additional option for the component using configuration variable in `configuration.yaml` section.<br/>
