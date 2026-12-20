@@ -1,14 +1,24 @@
 """Smartthings TV integration UPnP implementation."""
 
+import asyncio
 import logging
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
 
 from aiohttp import ClientSession
-import async_timeout
 
 DEFAULT_TIMEOUT = 0.2
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _parse(response: bytes) -> ET.Element | None:
+    """Parse a SOAP response from the TV."""
+    try:
+        return ET.fromstring(response)
+    except ET.ParseError as exc:
+        _LOGGER.debug("Invalid UPnP response: %s", exc)
+        return None
 
 
 class SamsungUPnP:
@@ -44,7 +54,7 @@ class SamsungUPnP:
                 </s:Envelope>"""
         try:
             async with (
-                async_timeout.timeout(timeout),
+                asyncio.timeout(timeout),
                 self._session.post(
                     f"http://{self._host}:9197/upnp/control/{protocole}1",
                     headers=headers,
@@ -79,7 +89,8 @@ class SamsungUPnP:
         if response is None:
             return None
 
-        tree = ET.fromstring(response.decode("utf8"))
+        if (tree := _parse(response)) is None:
+            return None
         volume = None
         for elem in tree.iter(tag="CurrentVolume"):
             volume = elem.text
@@ -89,7 +100,7 @@ class SamsungUPnP:
         """Set the volume level."""
         await self._soap_request(
             "SetVolume",
-            f"<Channel>Master</Channel><DesiredVolume>{volume}</DesiredVolume>",
+            f"<Channel>Master</Channel><DesiredVolume>{int(volume)}</DesiredVolume>",
             "RenderingControl",
         )
 
@@ -101,11 +112,12 @@ class SamsungUPnP:
         if response is None:
             return None
 
-        tree = ET.fromstring(response.decode("utf8"))
+        if (tree := _parse(response)) is None:
+            return None
         mute = None
         for elem in tree.iter(tag="CurrentMute"):
             mute = elem.text
-        if mute is None:
+        if mute is None or not mute.strip().isdigit():
             return None
         return int(mute) != 0
 
@@ -115,7 +127,10 @@ class SamsungUPnP:
         if (
             await self._soap_request(
                 "SetAVTransportURI",
-                f"<CurrentURI>{url}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData>",
+                # Escaped, so a url with & or < is sent as it is and can't
+                # change the request.
+                f"<CurrentURI>{escape(url)}</CurrentURI>"
+                "<CurrentURIMetaData></CurrentURIMetaData>",
                 "AVTransport",
                 timeout=2.0,
             )
