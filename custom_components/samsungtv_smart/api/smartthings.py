@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import contextlib
 from datetime import timedelta
 from enum import Enum
 import json
@@ -10,7 +11,6 @@ import logging
 
 from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
 from homeassistant.util import Throttle
-import contextlib
 
 API_BASEURL = "https://api.smartthings.com/v1"
 API_DEVICES = f"{API_BASEURL}/devices"
@@ -111,16 +111,22 @@ def _headers(api_key: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {api_key}",
         "Accept": "application/json",
-        "Connection": "keep-alive",
+        "Content-Type": "application/json",
     }
 
 
-def _command(command: dict, arguments: list | None = None):
+def _command(command: dict, arguments: list | None = None) -> str:
+    """Return the JSON body of a SmartThings command request."""
     cmd = {"component": "main", **command}
     if arguments:
         cmd["arguments"] = arguments
-    cmd_full = {"commands": [cmd]}
-    return str(cmd_full)
+    return json.dumps({"commands": [cmd]})
+
+
+def _str_value(dev_data: dict, name: str) -> str:
+    """Return an attribute value as a string, empty if it is missing or null."""
+    value = (dev_data.get(name) or {}).get("value")
+    return "" if value is None else str(value)
 
 
 class STStatus(Enum):
@@ -315,7 +321,7 @@ class SmartThingsTV:
     def _load_json_list(dev_data, list_name):
         """Try load a list from string to json format."""
         load_list = []
-        json_list = dev_data.get(list_name, {}).get("value")
+        json_list = (dev_data.get(list_name) or {}).get("value")
         if json_list:
             with contextlib.suppress(TypeError, ValueError):
                 load_list = json.loads(json_list)
@@ -426,9 +432,7 @@ class SmartThingsTV:
 
         _LOGGER.debug(health)
 
-        if health["state"] == "ONLINE":
-            return True
-        return False
+        return health.get("state") == "ONLINE"
 
     async def async_device_update(self, use_channel_info: bool = None):
         """Query device status on SmartThing"""
@@ -472,26 +476,26 @@ class SmartThingsTV:
 
         _LOGGER.debug(data)
 
-        dev_data = data.get("main", {})
+        dev_data = data.get("main") or {}
         # device_state = data['main']['switch']['value']
 
         # Volume
-        device_volume = dev_data.get("volume", {}).get("value", 0)
-        if device_volume and device_volume.isdigit():
+        device_volume = _str_value(dev_data, "volume")
+        if device_volume.isdigit():
             self._volume = int(device_volume) / 100
         else:
             self._volume = 0
 
         # Muted state
-        device_muted = dev_data.get("mute", {}).get("value", "")
+        device_muted = (dev_data.get("mute") or {}).get("value", "")
         self._muted = device_muted == "mute"
 
         # Sound Mode
-        self._sound_mode = dev_data.get("soundMode", {}).get("value")
+        self._sound_mode = (dev_data.get("soundMode") or {}).get("value")
         self._sound_mode_list = self._load_json_list(dev_data, "supportedSoundModes")
 
         # Picture Mode
-        self._picture_mode = dev_data.get("pictureMode", {}).get("value")
+        self._picture_mode = (dev_data.get("pictureMode") or {}).get("value")
         self._picture_mode_list = self._load_json_list(
             dev_data, "supportedPictureModes"
         )
@@ -509,9 +513,10 @@ class SmartThingsTV:
         self._is_forced_val = False
         self._forced_count = 0
 
-        device_source = dev_data.get("inputSource", {}).get("value", "") or ""
-        device_tv_chan = dev_data.get("tvChannel", {}).get("value", "")
-        device_tv_chan_name = dev_data.get("tvChannelName", {}).get("value", "")
+        # Some TVs report these as null.
+        device_source = _str_value(dev_data, "inputSource")
+        device_tv_chan = _str_value(dev_data, "tvChannel")
+        device_tv_chan_name = _str_value(dev_data, "tvChannelName")
 
         if device_source:
             if device_source.upper() == DIGITAL_TV.upper():
@@ -583,7 +588,7 @@ class SmartThingsTV:
         """Select sound mode"""
         if self._state != STStatus.STATE_ON:
             return
-        if mode not in self._sound_mode_list:
+        if mode not in (self._sound_mode_list or []):
             raise InvalidSmartThingsSoundMode()
         data_cmd = _command(COMMAND_SOUND_MODE, [mode])
         await self._async_send_command(data_cmd)
@@ -593,7 +598,7 @@ class SmartThingsTV:
         """Select picture mode"""
         if self._state != STStatus.STATE_ON:
             return
-        if mode not in self._picture_mode_list:
+        if mode not in (self._picture_mode_list or []):
             raise InvalidSmartThingsPictureMode()
         data_cmd = _command(COMMAND_PICTURE_MODE, [mode])
         await self._async_send_command(data_cmd)
