@@ -50,6 +50,7 @@ DEFAULT_POWER_ON_DELAY = 120
 MIN_APP_SCAN_INTERVAL = 9
 MAX_APP_VALIDITY_SEC = 60
 MAX_WS_PING_INTERVAL = 10
+ART_STATUS_INTERVAL = 15
 PING_TIMEOUT = 3
 TYPE_DEEP_LINK = "DEEP_LINK"
 TYPE_NATIVE_LAUNCH = "NATIVE_LAUNCH"
@@ -357,6 +358,7 @@ class SamsungTVWS:
         self._ws_art = None
         self._client_art = None
         self._last_art_ping = datetime.min.replace(tzinfo=UTC)
+        self._last_art_query = datetime.min.replace(tzinfo=UTC)
         self._client_art_supported = 2
 
         self._ping = Ping(self.host)
@@ -891,6 +893,7 @@ class SamsungTVWS:
     def _get_artmode_status(self):
         """Detect current art mode based on received message."""
         _LOGGING.debug("Sending get_art_status")
+        self._last_art_query = aware_utcnow()
         msg_data = {
             "request": "get_artmode_status",
             "id": gen_uuid(),
@@ -948,7 +951,11 @@ class SamsungTVWS:
                 self.send_key("KEY_POWER", key_press_delay=0)
             self._power_on_requested = False
 
+        changed = artmode_status != self._artmode_status
         self._artmode_status = artmode_status
+        if changed and self._status_callback is not None:
+            # show the new mode now instead of at the next poll
+            self._status_callback()
 
     @property
     def is_connected(self):
@@ -1023,10 +1030,14 @@ class SamsungTVWS:
         if self._artmode_status == ArtModeStatus.Unsupported:
             return
         if self._ws_art:
-            difference = (aware_utcnow() - self._last_art_ping).total_seconds()
+            now = aware_utcnow()
+            difference = (now - self._last_art_ping).total_seconds()
             if difference >= MAX_WS_PING_INTERVAL:
                 self._artmode_status = ArtModeStatus.Unavailable
                 self._ws_art.close()
+            elif (now - self._last_art_query).total_seconds() >= ART_STATUS_INTERVAL:
+                # some TVs miss art_mode_changed events: ask now and then
+                self._get_artmode_status()
         elif self._ws_remote:
             self._start_client(start_all=True)
 

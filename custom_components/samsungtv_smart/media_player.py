@@ -129,6 +129,10 @@ MEDIA_TYPE_KEY = "send_key"
 MEDIA_TYPE_TEXT = "send_text"
 POWER_OFF_DELAY = 20
 POWER_ON_DELAY = 20
+DEVICE_INFO_RETRY = timedelta(seconds=60)
+ATTR_TV_MODE = "tv_mode"
+TV_MODE_ART = "art"
+TV_MODE_TV = "tv"
 POWER_STATE_TIMEOUT = 2
 ST_APP_SEPARATOR = "/"
 ST_UPDATE_TIMEOUT = 5
@@ -239,6 +243,12 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_name = None
 
+    # Defaults for state that __init__ and status updates fill in
+    _device_info: dict[str, Any] | None = None
+    _device_info_retry: datetime | None = None
+    _power_state: str | None = None
+    _last_art_status: ArtModeStatus | None = None
+
     def __init__(
         self,
         config: dict[str, Any],
@@ -266,6 +276,11 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
         # Device information from TV
         self._device_info: dict[str, Any] | None = None
+        self._device_info_retry: datetime | None = None
+        # PowerState reported by the TV's REST API ("on", "standby"), "off" when
+        # the API doesn't answer, None for TVs that don't report it
+        self._power_state: str | None = None
+        self._last_art_status: ArtModeStatus | None = None
 
         # Save a reference to the imported config
         self._broadcast = config.get(CONF_BROADCAST_ADDRESS)
@@ -543,17 +558,78 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             return True
         return not self.hass.states.is_state(ext_entity, STATE_OFF)
 
+    @property
+    def _is_frame(self) -> bool:
+        """Return True for a TV that reports Frame (Art Mode) support."""
+        return self._get_device_spec("FrameTVSupport") == "true"
+
+    @property
+    def _panel_asleep(self) -> bool:
+        """Return True when the TV's REST API reports it in standby or off.
+
+        The Art channel can keep its last mode while a Frame TV is in standby, so
+        its Art Mode status means nothing then.
+        """
+        return self._power_state in ("standby", "off")
+
+    def _art_status(self) -> ArtModeStatus:
+        """Return the Art Mode status, keeping the last one across reconnects.
+
+        While the TV is on, the Art channel briefly reports "unavailable" when it
+        reconnects: keep the last known mode then.
+        """
+        status = self._ws.artmode_status
+        if status in (ArtModeStatus.On, ArtModeStatus.Off):
+            self._last_art_status = status
+        elif status == ArtModeStatus.Unavailable and self._power_state == "on":
+            return self._last_art_status or status
+        elif status == ArtModeStatus.Unavailable and self._panel_asleep:
+            self._last_art_status = None
+        return status
+
+    @property
+    def _tv_mode(self) -> str:
+        """Return what a Frame TV shows: TV, art or nothing (off)."""
+        art_status = self._art_status()
+        if self._power_state is None:
+            # no PowerState: go by the media player state
+            if self._state == MediaPlayerState.ON:
+                return TV_MODE_TV
+            return TV_MODE_ART if art_status == ArtModeStatus.On else STATE_OFF
+        if self._panel_asleep:
+            return STATE_OFF
+        if art_status == ArtModeStatus.On:
+            return TV_MODE_ART
+        if art_status == ArtModeStatus.Off:
+            return TV_MODE_TV
+        return STATE_UNKNOWN
+
     async def _check_status(self):
         """Check TV status with WS and others method to check power status."""
+
+        if self._device_info is None and (
+            self._device_info_retry is None
+            or dt_util.utcnow() >= self._device_info_retry
+        ):
+            # Learn what the TV supports also when HA starts while it's in standby
+            self._device_info_retry = dt_util.utcnow() + DEVICE_INFO_RETRY
+            await self._async_load_device_info()
 
         if self._get_device_spec("PowerState") is not None:
             _LOGGER.debug("Checking if TV %s is on using device info", self._host)
             # Ensure we get an updated value
             info = await self._async_load_device_info(force=True)
-            if not info or (info.get("device") or {}).get("PowerState") != "on":
+            self._power_state = (
+                (info.get("device") or {}).get("PowerState") if info else "off"
+            )
+            # also forgets the last Art Mode when the TV goes to standby
+            art_status = self._art_status()
+            if self._power_state != "on":
                 return False
             # Frame TVs report PowerState "on" while showing art.
-            return self._ws.artmode_status != ArtModeStatus.On
+            return art_status != ArtModeStatus.On
+
+        self._power_state = None
 
         result = self._ws.is_connected
         if result and self._st:
@@ -1093,8 +1169,10 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             status = {
                 ArtModeStatus.On: STATE_ON,
                 ArtModeStatus.Off: STATE_OFF,
-            }.get(self._ws.artmode_status, STATE_UNKNOWN)
+            }.get(self._art_status(), STATE_UNKNOWN)
             data.update({ATTR_ART_MODE_STATUS: status})
+        if self._is_frame:
+            data[ATTR_TV_MODE] = self._tv_mode
         if self._st:
             picture_mode = self._st.picture_mode
             picture_mode_list = self._st.picture_mode_list
@@ -1238,14 +1316,18 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         """Turn the media player on."""
         cmd_power_on = "KEY_POWER"
         cmd_power_art = "KEY_POWER"
+        # In standby the Art channel can still report its last mode: ignore it
+        art_status = (
+            ArtModeStatus.Unavailable if self._panel_asleep else self._art_status()
+        )
         if set_art_mode:
-            if self._ws.artmode_status == ArtModeStatus.Off:
+            if art_status == ArtModeStatus.Off:
                 # art mode from on
                 await self.async_send_command(cmd_power_art)
                 self._state = MediaPlayerState.OFF
                 return True
 
-        if self._ws.artmode_status == ArtModeStatus.On:
+        if art_status == ArtModeStatus.On:
             if set_art_mode:
                 return False
             # power on from art mode
@@ -1331,7 +1413,10 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
     async def async_set_art_mode(self):
         """Turn the media player on setting in art mode."""
-        if (
+        if self._is_frame and self._panel_asleep:
+            # a sleeping Frame has no Art channel yet: wake it up in Art Mode
+            await self._async_turn_on(True)
+        elif (
             self._state == MediaPlayerState.ON
             and self.support_art_mode == ArtModeSupport.PARTIAL
         ):
