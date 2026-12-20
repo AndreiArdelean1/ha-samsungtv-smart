@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from enum import Enum
 import json
 import logging
+import re
 import socket
 import ssl
 import subprocess
@@ -105,6 +106,23 @@ def _process_api_response(response, *, raise_error=True):
                 "Failed to parse response from TV. Maybe feature not supported on this model"
             ) from exc
     return response
+
+
+def _redact(data: Any) -> Any:
+    """Return a copy of a TV message without its tokens, for logging."""
+    if isinstance(data, dict):
+        return {
+            key: "**REDACTED**" if key == "token" and value else _redact(value)
+            for key, value in data.items()
+        }
+    if isinstance(data, list):
+        return [_redact(value) for value in data]
+    return data
+
+
+def _redact_url(url: str) -> str:
+    """Return a websocket url without its token, for logging."""
+    return re.sub(r"([?&]token=)[^&]*", r"\1**REDACTED**", url)
 
 
 def _log_ping_pong(msg, *args):
@@ -210,7 +228,7 @@ class SamsungTVAsyncRest:
                 req = self._session.get(url, timeout=self._timeout, verify_ssl=False)
             async with req as resp:
                 return _process_api_response(await resp.text())
-        except aiohttp.ClientConnectionError as ex:
+        except (aiohttp.ClientError, TimeoutError) as ex:
             raise HttpApiError(
                 "TV unreachable or feature not supported on this model."
             ) from ex
@@ -379,7 +397,7 @@ class SamsungTVWS:
 
     def _set_token(self, token):
         """Save new token."""
-        _LOGGING.debug("New token %s", token)
+        _LOGGING.debug("New token received from the TV")
         if self.token_file is not None:
             _LOGGING.debug("Save new token to file %s", self.token_file)
             with open(self.token_file, "w", encoding="utf-8") as token_file:
@@ -464,7 +482,7 @@ class SamsungTVWS:
                 response = requests.delete(url, timeout=self.timeout)
             else:
                 response = requests.get(url, timeout=self.timeout)
-        except requests.ConnectionError as exc:
+        except requests.RequestException as exc:
             raise HttpApiError(
                 "TV unreachable or feature not supported on this model."
             ) from exc
@@ -479,7 +497,7 @@ class SamsungTVWS:
         if not msg_id:
             return False
 
-        clients_info = resp_data.get("clients")
+        clients_info = resp_data.get("clients") or []
         for client in clients_info:
             device_name = client.get("deviceName")
             if device_name:
@@ -541,7 +559,7 @@ class SamsungTVWS:
     def _on_message_remote(self, _, message):
         """Manage messages received by remote WS connection."""
         response = _process_api_response(message)
-        _LOGGING.debug(response)
+        _LOGGING.debug("%s", _redact(response))
         event = response.get("event")
         if not event:
             return
@@ -584,12 +602,16 @@ class SamsungTVWS:
 
     def _handle_installed_app(self, response):
         """Manage the list of installed apps received from the TV."""
-        list_app = response.get("data", {}).get("data")
+        list_app = (response.get("data") or {}).get("data") or []
         installed_app = {}
         for app_info in list_app:
-            app_id = app_info["appId"]
+            try:
+                app_id = app_info["appId"]
+                app = App(app_id, app_info["name"], app_info["app_type"])
+            except KeyError, TypeError:
+                _LOGGING.debug("Ignored invalid app info: %s", app_info)
+                continue
             _LOGGING.debug("Found app: %s", app_id)
-            app = App(app_id, app_info["name"], app_info["app_type"])
             installed_app[app_id] = app
         self._installed_app = installed_app
 
@@ -633,7 +655,7 @@ class SamsungTVWS:
     def _on_message_control(self, _, message):
         """Manage messages received by control WS channel."""
         response = _process_api_response(message)
-        _LOGGING.debug(response)
+        _LOGGING.debug("%s", _redact(response))
         result = response.get("result")
         if result:
             self._set_running_app(response)
@@ -770,7 +792,7 @@ class SamsungTVWS:
     def _on_message_art(self, _, message):
         """Manage messages received by art WS channel."""
         response = _process_api_response(message)
-        _LOGGING.debug(response)
+        _LOGGING.debug("%s", _redact(response))
         event = response.get("event")
         if not event:
             return
@@ -889,14 +911,17 @@ class SamsungTVWS:
         """Start the ping thread that check the TV status."""
         ping = Ping(self.host)
         while self._ping_thread_run:
-            if ping.ping(self._ping_port):
-                if not self._is_connected:
-                    self._start_client()
-                else:
-                    self._check_remote()
-            else:
-                if self._is_connected:
+            try:
+                if ping.ping(self._ping_port):
+                    if not self._is_connected:
+                        self._start_client()
+                    else:
+                        self._check_remote()
+                elif self._is_connected:
                     self.stop_client()
+            except Exception:
+                # An error must not end the thread, or the status stops updating.
+                _LOGGING.exception("Error checking the status of TV %s", self.host)
             time.sleep(1.0)
 
     def _check_remote(self):
@@ -995,12 +1020,14 @@ class SamsungTVWS:
 
     def stop_poll(self):
         """Stop polling the TV for status."""
-        if self._ping_thread is not None and not self._ping_thread.is_alive():
+        if self._ping_thread is not None:
             self._ping_thread_run = False
-            self._ping_thread.join()
-            if self._is_connected:
-                self.stop_client()
+            if self._ping_thread.is_alive():
+                self._ping_thread.join()
             self._ping_thread = None
+        # Without the ping thread nothing else closes the connections.
+        self.stop_client()
+        self._close_connection()
 
     def _start_client(self, *, start_all=False):
         """Start all thread that connect to the TV websocket"""
@@ -1078,7 +1105,7 @@ class SamsungTVWS:
         url = self._format_websocket_url(_WS_ENDPOINT_REMOTE_CONTROL, is_ssl=is_ssl)
         sslopt = {"cert_reqs": ssl.CERT_NONE} if is_ssl else {}
 
-        _LOGGING.debug("WS url %s", url)
+        _LOGGING.debug("WS url %s", _redact_url(url))
         connection = websocket.create_connection(url, self.timeout, sslopt=sslopt)
         # Tizen 9 TLS pairing stays open only after this register. Port 8001 still uses the URL alone.
         if is_ssl:
@@ -1089,7 +1116,7 @@ class SamsungTVWS:
         try:
             while True:
                 response = _process_api_response(connection.recv())
-                _LOGGING.debug(response)
+                _LOGGING.debug("%s", _redact(response))
                 event = response.get("event", "-")
                 if event == "ms.channel.connect":
                     conn_data = response.get("data")
