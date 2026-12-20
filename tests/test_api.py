@@ -15,6 +15,7 @@ import pytest
 from custom_components.samsungtv_smart.api import samsungws
 from custom_components.samsungtv_smart.api.smartthings import (
     API_DEVICES,
+    InvalidSmartThingsPictureMode,
     SmartThingsTV,
     _command,
 )
@@ -168,3 +169,105 @@ async def test_remote_sends_keys_to_media_player(
         )
     keys = [call.args[0] for call in send_key.call_args_list]
     assert keys == ["KEY_UP", "KEY_ENTER", "KEY_UP", "KEY_ENTER"]
+
+
+def _mode_states(as_json_string: bool) -> dict:
+    """SmartThings states with picture and sound modes, as a 2024 Frame TV has."""
+    picture_map = [
+        {"id": "modeDynamic", "name": "Dynamisch"},
+        {"id": "modeStandard", "name": "Standaard"},
+    ]
+    sound_map = [{"id": "modeStandard", "name": "Standaard"}]
+
+    def value(item):
+        return {"value": json.dumps(item) if as_json_string else item}
+
+    return {
+        "main": {
+            "pictureMode": {"value": "Standaard"},
+            "supportedPictureModes": value(["Dynamisch", "Standaard"]),
+            "supportedPictureModesMap": value(picture_map),
+            "soundMode": {"value": "Standaard"},
+            "supportedSoundModes": value([]),
+            "supportedSoundModesMap": value(sound_map),
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "picture_capability", "sound_capability"),
+    [
+        # 2017-2023 TVs: the custom capabilities, also when both are present
+        (
+            ["switch", "custom.picturemode", "custom.soundmode"],
+            "custom.picturemode",
+            "custom.soundmode",
+        ),
+        (
+            ["custom.picturemode", "samsungvd.pictureMode", "custom.soundmode"],
+            "custom.picturemode",
+            "custom.soundmode",
+        ),
+        # 2024 Frame TV: only the samsungvd capabilities
+        (
+            ["switch", "samsungvd.pictureMode", "samsungvd.soundMode"],
+            "samsungvd.pictureMode",
+            "samsungvd.soundMode",
+        ),
+    ],
+)
+@pytest.mark.parametrize("as_json_string", [False, True])
+async def test_smartthings_mode_capability(
+    hass: HomeAssistant,
+    aioclient_mock,
+    capabilities,
+    picture_capability,
+    sound_capability,
+    as_json_string,
+) -> None:
+    """Modes are set by name with the capability the TV has."""
+    device = f"{API_DEVICES}/{DEVICE_ID}"
+    aioclient_mock.get(f"{device}/health", json={"state": "ONLINE"})
+    aioclient_mock.post(f"{device}/commands", json={})
+    aioclient_mock.get(f"{device}/states", json=_mode_states(as_json_string))
+    aioclient_mock.get(
+        device,
+        json={
+            "components": [
+                {"id": "main", "capabilities": [{"id": cap} for cap in capabilities]}
+            ]
+        },
+    )
+    st_tv = SmartThingsTV("key", DEVICE_ID, session=async_get_clientsession(hass))
+    await st_tv.async_device_update()
+    assert st_tv.picture_mode_list == ["Dynamisch", "Standaard"]
+    assert st_tv.sound_mode_list == ["Standaard"]
+
+    await st_tv.async_set_picture_mode("modeDynamic")
+    await st_tv.async_set_sound_mode("Standaard")
+    with pytest.raises(InvalidSmartThingsPictureMode):
+        await st_tv.async_set_picture_mode("Vivid")
+
+    commands = [
+        json.loads(call[2])["commands"][0]
+        for call in aioclient_mock.mock_calls
+        if call[0] == "POST"
+        and json.loads(call[2])["commands"][0]["command"] != "refresh"
+    ]
+    assert commands == [
+        {
+            "component": "main",
+            "capability": picture_capability,
+            "command": "setPictureMode",
+            "arguments": ["Dynamisch"],
+        },
+        {
+            "component": "main",
+            "capability": sound_capability,
+            "command": "setSoundMode",
+            "arguments": ["Standaard"],
+        },
+    ]
+    assert st_tv.picture_mode == "Dynamisch"
+    # the capabilities are read once
+    assert sum(1 for call in aioclient_mock.mock_calls if str(call[1]) == device) == 1

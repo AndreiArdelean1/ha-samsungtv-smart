@@ -9,7 +9,12 @@ from enum import Enum
 import json
 import logging
 
-from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
+from aiohttp import (
+    ClientConnectionError,
+    ClientError,
+    ClientResponseError,
+    ClientSession,
+)
 from homeassistant.util import Throttle
 
 API_BASEURL = "https://api.smartthings.com/v1"
@@ -92,14 +97,15 @@ COMMAND_REWIND = {
     "capability": "mediaPlayback",
     "command": "rewind",
 }
-COMMAND_SOUND_MODE = {
-    "capability": "custom.soundmode",
-    "command": "setSoundMode",
-}
-COMMAND_PICTURE_MODE = {
-    "capability": "custom.picturemode",
-    "command": "setPictureMode",
-}
+# Sound and picture modes: TVs up to 2023 have the custom.* capabilities, newer
+# ones (e.g. 2024 Frame TVs) only the samsungvd.* ones. Both report the mode by
+# its name, and supportedPictureModes / supportedSoundModes list the names.
+CAP_CUSTOM_SOUND_MODE = "custom.soundmode"
+CAP_VD_SOUND_MODE = "samsungvd.soundMode"
+CAP_CUSTOM_PICTURE_MODE = "custom.picturemode"
+CAP_VD_PICTURE_MODE = "samsungvd.pictureMode"
+CMD_SET_SOUND_MODE = "setSoundMode"
+CMD_SET_PICTURE_MODE = "setPictureMode"
 
 DIGITAL_TV = "digitalTv"
 
@@ -173,6 +179,9 @@ class SmartThingsTV:
         self._sound_mode_list = None
         self._picture_mode = None
         self._picture_mode_list = None
+        self._sound_mode_map: list[dict] = []
+        self._picture_mode_map: list[dict] = []
+        self._capabilities: set[str] | None = None
 
         self._is_forced_val = False
         self._forced_count = 0
@@ -319,13 +328,70 @@ class SmartThingsTV:
 
     @staticmethod
     def _load_json_list(dev_data, list_name):
-        """Try load a list from string to json format."""
-        load_list = []
+        """Return a list attribute, which may be a list or a JSON string."""
         json_list = (dev_data.get(list_name) or {}).get("value")
+        if isinstance(json_list, list):
+            return json_list
+        load_list = []
         if json_list:
             with contextlib.suppress(TypeError, ValueError):
                 load_list = json.loads(json_list)
-        return load_list
+        return load_list if isinstance(load_list, list) else []
+
+    @staticmethod
+    def _mode_names(mode_list: list, mode_map: list) -> list[str]:
+        """Return the mode names, from the list or else from the id/name map."""
+        if mode_list:
+            return [str(mode) for mode in mode_list]
+        return [
+            str(item["name"])
+            for item in mode_map
+            if isinstance(item, dict) and item.get("name")
+        ]
+
+    @staticmethod
+    def _mode_name(mode: str, names: list[str], mode_map: list) -> str | None:
+        """Return the name of a mode given by name or by id, None if unknown."""
+        if mode in names:
+            return mode
+        for item in mode_map:
+            if isinstance(item, dict) and item.get("id") == mode and item.get("name"):
+                return str(item["name"])
+        return None
+
+    async def _async_load_capabilities(self) -> set[str]:
+        """Return the capabilities of the main component, loaded once."""
+        if self._capabilities is None:
+            async with self._session.get(
+                f"{API_DEVICES}/{self._device_id}",
+                headers=_headers(self._get_api_key()),
+                raise_for_status=True,
+            ) as resp:
+                data = await resp.json()
+            capabilities: set[str] = set()
+            for component in data.get("components") or []:
+                if component.get("id") == "main":
+                    capabilities = {
+                        cap["id"]
+                        for cap in component.get("capabilities") or []
+                        if cap.get("id")
+                    }
+            self._capabilities = capabilities
+        return self._capabilities
+
+    async def _async_mode_command(
+        self, custom_capability: str, vd_capability: str, command: str
+    ) -> dict:
+        """Return the mode command for the capability the TV has."""
+        try:
+            capabilities = await self._async_load_capabilities()
+        except (ClientError, TimeoutError) as exc:
+            _LOGGER.debug("Unable to read the SmartThings capabilities: %s", exc)
+            capabilities = set()
+        capability = custom_capability
+        if vd_capability in capabilities and custom_capability not in capabilities:
+            capability = vd_capability
+        return {"capability": capability, "command": command}
 
     @staticmethod
     async def get_devices_list(api_key, session: ClientSession, device_label=""):
@@ -492,12 +558,20 @@ class SmartThingsTV:
 
         # Sound Mode
         self._sound_mode = (dev_data.get("soundMode") or {}).get("value")
-        self._sound_mode_list = self._load_json_list(dev_data, "supportedSoundModes")
+        self._sound_mode_map = self._load_json_list(dev_data, "supportedSoundModesMap")
+        self._sound_mode_list = self._mode_names(
+            self._load_json_list(dev_data, "supportedSoundModes"),
+            self._sound_mode_map,
+        )
 
         # Picture Mode
         self._picture_mode = (dev_data.get("pictureMode") or {}).get("value")
-        self._picture_mode_list = self._load_json_list(
-            dev_data, "supportedPictureModes"
+        self._picture_mode_map = self._load_json_list(
+            dev_data, "supportedPictureModesMap"
+        )
+        self._picture_mode_list = self._mode_names(
+            self._load_json_list(dev_data, "supportedPictureModes"),
+            self._picture_mode_map,
         )
 
         # Sources and channel
@@ -585,24 +659,32 @@ class SmartThingsTV:
         await self._async_send_command(data_cmd)
 
     async def async_set_sound_mode(self, mode):
-        """Select sound mode"""
+        """Select sound mode, by name or by id."""
         if self._state != STStatus.STATE_ON:
             return
-        if mode not in (self._sound_mode_list or []):
+        name = self._mode_name(mode, self._sound_mode_list or [], self._sound_mode_map)
+        if name is None:
             raise InvalidSmartThingsSoundMode()
-        data_cmd = _command(COMMAND_SOUND_MODE, [mode])
-        await self._async_send_command(data_cmd)
-        self._sound_mode = mode
+        command = await self._async_mode_command(
+            CAP_CUSTOM_SOUND_MODE, CAP_VD_SOUND_MODE, CMD_SET_SOUND_MODE
+        )
+        await self._async_send_command(_command(command, [name]))
+        self._sound_mode = name
 
     async def async_set_picture_mode(self, mode):
-        """Select picture mode"""
+        """Select picture mode, by name or by id."""
         if self._state != STStatus.STATE_ON:
             return
-        if mode not in (self._picture_mode_list or []):
+        name = self._mode_name(
+            mode, self._picture_mode_list or [], self._picture_mode_map
+        )
+        if name is None:
             raise InvalidSmartThingsPictureMode()
-        data_cmd = _command(COMMAND_PICTURE_MODE, [mode])
-        await self._async_send_command(data_cmd)
-        self._picture_mode = mode
+        command = await self._async_mode_command(
+            CAP_CUSTOM_PICTURE_MODE, CAP_VD_PICTURE_MODE, CMD_SET_PICTURE_MODE
+        )
+        await self._async_send_command(_command(command, [name]))
+        self._picture_mode = name
 
 
 class InvalidSmartThingsSoundMode(RuntimeError):
