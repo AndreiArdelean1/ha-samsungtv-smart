@@ -13,7 +13,7 @@ Here are some known lists of app IDs: [List 1](https://github.com/tavicu/homebri
 
 Lists 1 and 2 are comments on locked issues, so they can no longer be corrected or added to, and both predate the ID changes that most apps went through in 2020 - an ID taken from them may well answer 404 on a recent TV. Lists 3 and 4 are still maintained.
 
-(Another way of finding the alphanumerical ID is by enabling the [SmartThings API](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md) and running an app on the TV, this will show the alphanumerical ID as `media_title` in the component)
+(Another way of finding the alphanumerical ID is by enabling the [SmartThings API](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md) and running an app on the TV, this will show the alphanumerical ID as `media_title` in the component)
 
 Here are 3 examples values for `app_list`:
 - `'{"Netflix": "3201907018807", "Prime Video": "3201910019365", "Spotify": "3201606009684"}'`

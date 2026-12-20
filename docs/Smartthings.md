@@ -49,8 +49,8 @@ To identify your TV device ID use the following steps:
 ***Benefits of Enabling SmartThings***
 ---------------
 
-- Better states for running apps (read [app_list guide](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/App_list.md) for more information)
-- New keys available (read more below about [SmartThings Keys](https://github.com/ollo69/ha-samsungtv-smart/blob/master/docs/Smartthings.md#smartthings-keys))
+- Better states for running apps (read [app_list guide](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/App_list.md) for more information)
+- New keys available (read more below about [SmartThings Keys](https://github.com/AndreiArdelean1/ha-samsungtv-smart/blob/master/docs/Smartthings.md#smartthings-keys))
 - Shows TV channel names
 - Shows accurate states for HDMI or TV input sources
 
