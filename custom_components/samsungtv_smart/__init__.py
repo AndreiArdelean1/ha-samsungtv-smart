@@ -7,10 +7,10 @@ import json
 import logging
 import os
 from pathlib import Path
-import socket
+from typing import Any
 
-from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
-import async_timeout
+from aiohttp import ClientError, ClientResponseError, ClientSession
+from homeassistant.components import persistent_notification
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -26,10 +26,7 @@ from homeassistant.const import (
     CONF_PORT,
     CONF_TIMEOUT,
     CONF_TOKEN,
-    MAJOR_VERSION,
-    MINOR_VERSION,
     Platform,
-    __version__,
 )
 from homeassistant.core import HomeAssistant, callback
 import homeassistant.helpers.config_validation as cv
@@ -60,23 +57,18 @@ from .const import (
     CONF_UPDATE_METHOD,
     CONF_USE_ST_INT_API_KEY,
     CONF_WS_NAME,
-    DATA_CFG,
     DATA_CFG_YAML,
-    DATA_OPTIONS,
     DEFAULT_PORT,
     DEFAULT_SOURCE_LIST,
     DEFAULT_TIMEOUT,
     DOMAIN,
     LOCAL_LOGO_PATH,
-    MIN_HA_MAJ_VER,
-    MIN_HA_MIN_VER,
     RESULT_NOT_SUCCESSFUL,
     RESULT_ST_DEVICE_NOT_FOUND,
     RESULT_SUCCESS,
     RESULT_WRONG_APIKEY,
-    SIGNAL_CONFIG_ENTITY,
     WS_PREFIX,
-    __min_ha_version__,
+    signal_config_entity,
 )
 from .logo import CUSTOM_IMAGE_BASE_URL, STATIC_IMAGE_BASE_URL
 
@@ -96,6 +88,10 @@ DEVICE_INFO = {
 
 SAMSMART_PLATFORM = [Platform.MEDIA_PLAYER, Platform.REMOTE]
 
+# The entry's configuration: its data, with the extra settings from
+# configuration.yaml on top.
+type SamsungTVConfigEntry = ConfigEntry[dict[str, Any]]
+
 SAMSMART_SCHEMA = {
     vol.Optional(CONF_SOURCE_LIST, default=DEFAULT_SOURCE_LIST): cv.string,
     vol.Optional(CONF_APP_LIST): cv.string,
@@ -108,8 +104,9 @@ SAMSMART_SCHEMA = {
 
 def ensure_unique_hosts(value):
     """Validate that all configs have a unique host."""
+    # Compared as written: resolving names here would block the event loop.
     vol.Schema(vol.Unique("duplicate host entries found"))(
-        [socket.gethostbyname(entry[CONF_HOST]) for entry in value]
+        [entry[CONF_HOST].strip().lower() for entry in value]
     )
     return value
 
@@ -155,32 +152,13 @@ def tv_url(host: str, address: str = "") -> str:
     return f"http://{host}:8001/api/v2/{address}"
 
 
-def is_min_ha_version(min_ha_major_ver: int, min_ha_minor_ver: int) -> bool:
-    """Check if HA version at least a specific version."""
-    return min_ha_major_ver < MAJOR_VERSION or (
-        min_ha_major_ver == MAJOR_VERSION and min_ha_minor_ver <= MINOR_VERSION
-    )
-
-
-def is_valid_ha_version() -> bool:
-    """Check if HA version is valid for this integration."""
-    return is_min_ha_version(MIN_HA_MAJ_VER, MIN_HA_MIN_VER)
-
-
+@callback
 def _notify_message(
     hass: HomeAssistant, notification_id: str, title: str, message: str
 ) -> None:
     """Notify user with persistent notification."""
-    hass.async_create_task(
-        hass.services.async_call(
-            domain="persistent_notification",
-            service="create",
-            service_data={
-                "title": title,
-                "message": message,
-                "notification_id": f"{DOMAIN}.{notification_id}",
-            },
-        )
+    persistent_notification.async_create(
+        hass, message, title=title, notification_id=f"{DOMAIN}.{notification_id}"
     )
 
 
@@ -192,12 +170,12 @@ def _load_option_list(src_list):
     if isinstance(src_list, dict):
         return src_list
 
-    result = {}
     try:
         result = json.loads(src_list)
-    except TypeError:
+    except TypeError, ValueError:
         _LOGGER.error("Invalid format parameter: %s", str(src_list))
-    return result
+        return {}
+    return result if isinstance(result, dict) else {}
 
 
 def token_file_name(hostname: str) -> str:
@@ -247,6 +225,12 @@ def _migrate_token(hass: HomeAssistant, entry: ConfigEntry, hostname: str) -> No
 
 
 @callback
+def _get_yaml_config(hass: HomeAssistant, entry_id: str) -> dict[str, Any]:
+    """Return the settings for an entry from configuration.yaml."""
+    return hass.data.get(DOMAIN, {}).get(DATA_CFG_YAML, {}).get(entry_id, {})
+
+
+@callback
 def _migrate_options_format(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Migrate options to new format."""
     opt_migrated = False
@@ -261,7 +245,7 @@ def _migrate_options_format(hass: HomeAssistant, entry: ConfigEntry) -> None:
         new_options[key] = option
 
     # load the option lists in entry option
-    yaml_opt = hass.data.get(DOMAIN, {}).get(entry.entry_id, {}).get(DATA_CFG_YAML, {})
+    yaml_opt = _get_yaml_config(hass, entry.entry_id)
     for key in [CONF_APP_LIST, CONF_CHANNEL_LIST, CONF_SOURCE_LIST]:
         if key not in new_options:  # import will occurs only on first restart
             if option := _load_option_list(yaml_opt.get(key, {})):
@@ -356,6 +340,16 @@ def get_smartthings_api_key(hass: HomeAssistant, st_unique_id: str) -> str | Non
     return None
 
 
+def _ensure_dir(path: Path) -> bool:
+    """Create a folder if it doesn't exist and return if it's usable."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        _LOGGER.warning("Error registering custom logo folder %s: %s", str(path), exc)
+        return False
+    return True
+
+
 async def _register_logo_paths(hass: HomeAssistant) -> str | None:
     """Register paths for local logos."""
 
@@ -367,15 +361,9 @@ async def _register_logo_paths(hass: HomeAssistant) -> str | None:
     ]
 
     local_logo_path = Path(hass.config.path("www", f"{DOMAIN}_logos"))
-    url_logo_path = str(local_logo_path)
-    if not local_logo_path.exists():
-        try:
-            local_logo_path.mkdir(parents=True)
-        except Exception as exc:  # pylint: disable=broad-except
-            _LOGGER.warning(
-                "Error registering custom logo folder %s: %s", str(local_logo_path), exc
-            )
-            url_logo_path = None
+    url_logo_path: str | None = str(local_logo_path)
+    if not await hass.async_add_executor_job(_ensure_dir, local_logo_path):
+        url_logo_path = None
 
     if url_logo_path is not None:
         static_paths.append(
@@ -390,15 +378,15 @@ async def get_device_info(hostname: str, session: ClientSession) -> dict:
     """Try retrieve device information"""
     try:
         async with (
-            async_timeout.timeout(2),
+            asyncio.timeout(2),
             session.get(tv_url(host=hostname), raise_for_status=True) as resp,
         ):
-            info = await resp.json()
-    except TimeoutError, ClientConnectionError:
-        _LOGGER.warning("Error getting HTTP device info for TV: %s", hostname)
+            info = await resp.json(content_type=None)
+    except (TimeoutError, ClientError, ValueError) as exc:
+        _LOGGER.warning("Error getting HTTP device info for TV %s: %s", hostname, exc)
         return {}
 
-    device = info.get("device")
+    device = info.get("device") if isinstance(info, dict) else None
     if not device:
         _LOGGER.warning("Error getting HTTP device info for TV: %s", hostname)
         return {}
@@ -498,7 +486,7 @@ class SamsungTVInfo:
         """Try to connect to ST device"""
 
         try:
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 _LOGGER.info("Try connection to SmartThings TV with id [%s]", device_id)
                 with SmartThingsTV(
                     api_key=api_key,
@@ -525,7 +513,7 @@ class SamsungTVInfo:
         """Get list of available ST devices"""
 
         try:
-            async with async_timeout.timeout(4):
+            async with asyncio.timeout(4):
                 devices = await SmartThingsTV.get_devices_list(
                     api_key, session, st_device_label
                 )
@@ -562,15 +550,8 @@ class SamsungTVInfo:
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Samsung TV integration."""
-    if not is_valid_ha_version():
-        msg = (
-            "This integration require at least HomeAssistant version"
-            f" {__min_ha_version__}, you are running version {__version__}."
-            " Please upgrade HomeAssistant to continue use this integration."
-        )
-        _notify_message(hass, "inv_ha_version", "SamsungTV Smart", msg)
-        _LOGGER.warning(msg)
-        return True
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    yaml_config: dict[str, dict[str, Any]] = domain_data.setdefault(DATA_CFG_YAML, {})
 
     if DOMAIN in config:
         entries_list = hass.config_entries.async_entries(DOMAIN)
@@ -598,21 +579,17 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 if key in SAMSMART_SCHEMA and value
             }
             if data_yaml:
-                if DOMAIN not in hass.data:
-                    hass.data[DOMAIN] = {}
-                hass.data[DOMAIN][valid_entries[0]] = {DATA_CFG_YAML: data_yaml}
+                yaml_config[valid_entries[0]] = data_yaml
 
     # Register path for local logo
     if local_logo_path := await _register_logo_paths(hass):
-        hass.data.setdefault(DOMAIN, {})[LOCAL_LOGO_PATH] = local_logo_path
+        domain_data[LOCAL_LOGO_PATH] = local_logo_path
 
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: SamsungTVConfigEntry) -> bool:
     """Set up the Samsung TV platform."""
-    if not is_valid_ha_version():
-        return False
 
     # migrate unique id to a accepted format
     _migrate_entry_unique_id(hass, entry)
@@ -629,25 +606,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # migrate options to new format if required
     _migrate_options_format(hass, entry)
 
-    # setup entry
-    if DOMAIN not in hass.data:
-        hass.data[DOMAIN] = {}
+    config = dict(entry.data)
+    for attr, value in _get_yaml_config(hass, entry.entry_id).items():
+        if value:
+            config[attr] = value
+    entry.runtime_data = config
 
-    add_conf = None
-    config = entry.data.copy()
-    if entry.entry_id in hass.data[DOMAIN]:
-        add_conf = hass.data[DOMAIN][entry.entry_id].get(DATA_CFG_YAML, {})
-        for attr, value in add_conf.items():
-            if value:
-                config[attr] = value
-
-    # setup entry
-    hass.data[DOMAIN][entry.entry_id] = {
-        DATA_CFG: config,
-        DATA_OPTIONS: entry.options.copy(),
-    }
-    if add_conf:
-        hass.data[DOMAIN][entry.entry_id][DATA_CFG_YAML] = add_conf
     entry.async_on_unload(entry.add_update_listener(_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, SAMSMART_PLATFORM)
@@ -655,29 +619,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: SamsungTVConfigEntry) -> bool:
     """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(
-        entry, SAMSMART_PLATFORM
-    ):
-        hass.data[DOMAIN][entry.entry_id].pop(DATA_CFG)
-        hass.data[DOMAIN][entry.entry_id].pop(DATA_OPTIONS)
-        if not hass.data[DOMAIN][entry.entry_id]:
-            hass.data[DOMAIN].pop(entry.entry_id)
-
-    return unload_ok
+    return await hass.config_entries.async_unload_platforms(entry, SAMSMART_PLATFORM)
 
 
-async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_remove_entry(hass: HomeAssistant, entry: SamsungTVConfigEntry) -> None:
     """Remove a config entry."""
     await hass.async_add_executor_job(_remove_token_file, hass, entry.data[CONF_HOST])
-    if DOMAIN in hass.data:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-        if not hass.data[DOMAIN]:
-            hass.data.pop(DOMAIN)
+    hass.data.get(DOMAIN, {}).get(DATA_CFG_YAML, {}).pop(entry.entry_id, None)
 
 
-async def _update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def _update_listener(hass: HomeAssistant, entry: SamsungTVConfigEntry) -> None:
     """Update when config_entry options update."""
-    hass.data[DOMAIN][entry.entry_id][DATA_OPTIONS] = entry.options.copy()
-    async_dispatcher_send(hass, SIGNAL_CONFIG_ENTITY)
+    async_dispatcher_send(hass, signal_config_entity(entry.entry_id))

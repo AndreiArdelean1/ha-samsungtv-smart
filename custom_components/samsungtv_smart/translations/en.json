@@ -4,8 +4,7 @@
       "already_configured": "This Samsung TV is already configured.",
       "already_in_progress": "Samsung TV configuration is already in progress.",
       "host_unique_id": "Reconfiguration not possible beacause hostname is used as unique id. Please remove this entry and configure a new one.",
-      "reconfigure_successful": "Samsung TV reconfiguration completed successfully.",
-      "unsupported_version": "This integration require at least HomeAssistant version {req_ver}, you are running version {run_ver}."
+      "reconfigure_successful": "Samsung TV reconfiguration completed successfully."
     },
     "error": {
       "auth_missing": "Home Assistant is not authorized to connect to this Samsung TV. Please check your TV's settings to authorize Home Assistant.",

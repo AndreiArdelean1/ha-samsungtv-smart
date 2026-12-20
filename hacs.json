@@ -1,7 +1,7 @@
 {
   "name": "SamsungTV Smart",
-  "content_in_root": false,
+  "render_readme": true,
   "zip_release": true,
   "filename": "samsungtv_smart.zip",
-  "homeassistant": "2025.7.0"
+  "homeassistant": "2026.10.0"
 }

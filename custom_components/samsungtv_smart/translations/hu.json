@@ -2,8 +2,7 @@
   "config": {
     "abort": {
       "already_configured": "Ez a Samsung TV már konfigurálva van.",
-      "already_in_progress": "A Samsung TV konfigurációja már folyamatban van.",
-      "unsupported_version": "Ehhez az integrációhoz legalább a HomeAssistant {req_ver} verzió szükséges, jelenleg a(z) {run_ver} verziót használja."
+      "already_in_progress": "A Samsung TV konfigurációja már folyamatban van."
     },
     "error": {
       "auth_missing": "A Home Assistantnek nincs engedélye a ehhez a Samsung TV-hez való kapcsolódáshoz. Kérjük, ellenőrizze a TV beállításait, hogy engedélyezni tudja a Home Assistant számára.",

@@ -12,7 +12,6 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
-import async_timeout
 from homeassistant.components import media_source
 from homeassistant.components.media_player import (
     ATTR_MEDIA_ENQUEUE,
@@ -26,7 +25,6 @@ from homeassistant.components.media_player import (
 from homeassistant.components.media_player.browse_media import (
     async_process_play_media_url,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_API_KEY,
     CONF_BROADCAST_ADDRESS,
@@ -48,6 +46,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, entity_platform
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.service import CONF_SERVICE_ENTITY_ID, async_call_from_config
 from homeassistant.helpers.storage import STORAGE_DIR
 from homeassistant.util import Throttle, dt as dt_util
@@ -56,8 +55,8 @@ import voluptuous as vol
 from wakeonlan import send_magic_packet
 from websocket import WebSocketTimeoutException
 
-from . import get_smartthings_api_key
-from .api.samsungcast import SamsungCastTube
+from . import SamsungTVConfigEntry, get_smartthings_api_key
+from .api.samsungcast import CastTubeNotSupported, SamsungCastTube
 from .api.samsungws import ArtModeStatus, SamsungTVAsyncRest, SamsungTVWS
 from .api.smartthings import SmartThingsTV, STStatus
 from .api.upnp import SamsungUPnP
@@ -83,8 +82,6 @@ from .const import (
     CONF_USE_ST_STATUS_INFO,
     CONF_WOL_REPEAT,
     CONF_WS_NAME,
-    DATA_CFG,
-    DATA_OPTIONS,
     DEFAULT_APP,
     DEFAULT_PORT,
     DEFAULT_SOURCE_LIST,
@@ -94,12 +91,12 @@ from .const import (
     MAX_WOL_REPEAT,
     SERVICE_SELECT_PICTURE_MODE,
     SERVICE_SET_ART_MODE,
-    SIGNAL_CONFIG_ENTITY,
     STD_APP_LIST,
     WS_PREFIX,
     AppLaunchMethod,
     AppLoadMethod,
     PowerOnMethod,
+    signal_config_entity,
 )
 from .entity import SamsungTVEntity
 from .logo import LOGO_OPTION_DEFAULT, LocalImageUrl, Logo, LogoOption
@@ -160,14 +157,16 @@ _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
-    hass: HomeAssistant, entry: ConfigEntry, async_add_entities
+    hass: HomeAssistant,
+    entry: SamsungTVConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the Samsung TV from a config entry."""
 
     # session used by aiohttp
     session = async_get_clientsession(hass)
-    local_logo_path = hass.data[DOMAIN].get(LOCAL_LOGO_PATH)
-    config = hass.data[DOMAIN][entry.entry_id][DATA_CFG]
+    local_logo_path = hass.data.get(DOMAIN, {}).get(LOCAL_LOGO_PATH)
+    config = entry.runtime_data
 
     logo_file = hass.config.path(STORAGE_DIR, f"{DOMAIN}_logo_paths")
 
@@ -181,8 +180,7 @@ async def async_setup_entry(
         [
             SamsungTVDevice(
                 config,
-                entry.entry_id,
-                hass.data[DOMAIN][entry.entry_id],
+                entry,
                 session,
                 update_token_func,
                 logo_file,
@@ -239,8 +237,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
     def __init__(
         self,
         config: dict[str, Any],
-        entry_id: str,
-        entry_data: dict[str, Any] | None,
+        entry: SamsungTVConfigEntry,
         session: ClientSession,
         update_token_func: Callable[[str, str], None],
         logo_file: str,
@@ -248,9 +245,9 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
     ) -> None:
         """Initialize the Samsung device."""
 
-        super().__init__(config, entry_id)
+        super().__init__(config, entry.entry_id)
 
-        self._entry_data = entry_data
+        self._entry = entry
         self._host = config[CONF_HOST]
 
         # Set entity attributes
@@ -396,7 +393,9 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         # this will update config options when changed
         self.async_on_remove(
             async_dispatcher_connect(
-                self.hass, SIGNAL_CONFIG_ENTITY, self._update_config_options
+                self.hass,
+                signal_config_entity(self._entry.entry_id),
+                self._update_config_options,
             )
         )
 
@@ -485,9 +484,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
 
     def _get_option(self, param, default=None):
         """Get option from entity configuration."""
-        if not self._entry_data:
-            return default
-        option = self._entry_data[DATA_OPTIONS].get(param)
+        option = self._entry.options.get(param)
         return default if option is None else option
 
     def _get_device_spec(self, key: str) -> Any | None:
@@ -548,7 +545,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             _LOGGER.debug("Checking if TV %s is on using device info", self._host)
             # Ensure we get an updated value
             info = await self._async_load_device_info(force=True)
-            if info is None or info["device"]["PowerState"] != "on":
+            if not info or (info.get("device") or {}).get("PowerState") != "on":
                 return False
             # Frame TVs report PowerState "on" while showing art.
             return self._ws.artmode_status != ArtModeStatus.On
@@ -822,7 +819,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
     async def _async_st_update(self, **kwargs) -> bool | None:
         """Update SmartThings state of device."""
         try:
-            async with async_timeout.timeout(ST_UPDATE_TIMEOUT):
+            async with asyncio.timeout(ST_UPDATE_TIMEOUT):
                 await self._st.async_device_update(self._use_channel_info)
         except (TimeoutError, ClientConnectionError, ClientResponseError) as exc:
             _LOGGER.debug("%s - SmartThings error: [%s]", self.entity_id, exc)
@@ -1642,9 +1639,14 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             await self._async_launch_app(self._yt_app_id)
             await asyncio.sleep(3)  # we wait for YouTube app to start
 
-        await self.hass.async_add_executor_job(
-            self._cast_youtube_video, video_id, enqueue
-        )
+        try:
+            await self.hass.async_add_executor_job(
+                self._cast_youtube_video, video_id, enqueue
+            )
+        except CastTubeNotSupported as exc:
+            raise HomeAssistantError(
+                f"Casting to the YouTube app on {self._host} failed"
+            ) from exc
 
     async def async_play_media(
         self, media_type: MediaType | str, media_id: str, **kwargs

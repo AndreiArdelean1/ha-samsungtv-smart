@@ -28,7 +28,6 @@ from homeassistant.const import (
     CONF_PORT,
     CONF_TOKEN,
     SERVICE_TURN_ON,
-    __version__,
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
@@ -49,7 +48,6 @@ from . import (
     get_device_info,
     get_smartthings_api_key,
     get_smartthings_entries,
-    is_valid_ha_version,
 )
 from .const import (
     ATTR_DEVICE_MAC,
@@ -89,7 +87,6 @@ from .const import (
     AppLaunchMethod,
     AppLoadMethod,
     PowerOnMethod,
-    __min_ha_version__,
 )
 from .logo import LOGO_OPTION_DEFAULT, LogoOption
 
@@ -259,15 +256,6 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Handle a flow initialized by the user."""
 
-        if not is_valid_ha_version():
-            return self.async_abort(
-                reason="unsupported_version",
-                description_placeholders={
-                    "req_ver": __min_ha_version__,
-                    "run_ver": __version__,
-                },
-            )
-
         if not self._user_data:
             if api_key := self._get_api_key():
                 self._user_data = {CONF_API_KEY: api_key}
@@ -299,11 +287,10 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
 
         self._api_key = api_key
 
-        use_ha_name = user_input.get(CONF_USE_HA_NAME, False)
-        if use_ha_name:
-            ha_conf = self.hass.config
-            if hasattr(ha_conf, "location_name"):
-                self._ws_name = ha_conf.location_name
+        # Chosen again on each submission, as the name may have changed.
+        self._ws_name = None
+        if user_input.get(CONF_USE_HA_NAME, False):
+            self._ws_name = self.hass.config.location_name
         if not self._ws_name:
             self._ws_name = self._name
 
@@ -360,7 +347,9 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="host_unique_id")
 
         if not self._ws_name:
-            self._ws_name = entry.data[CONF_WS_NAME]
+            self._ws_name = entry.data.get(CONF_WS_NAME) or entry.data.get(
+                CONF_NAME, entry.title
+            )
             if CONF_API_KEY in entry.data:
                 self._device_id = entry.data.get(CONF_DEVICE_ID)
 
@@ -373,7 +362,14 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
         if not ip_address:
             return self._show_form(errors="invalid_host", step_id=SOURCE_RECONFIGURE)
 
-        self._async_abort_entries_match({CONF_HOST: ip_address})
+        # The entry being reconfigured may keep its address, e.g. to change
+        # the SmartThings settings; only another entry with it is a conflict.
+        for other in self._async_current_entries(include_ignore=False):
+            if (
+                other.entry_id != entry.entry_id
+                and other.data.get(CONF_HOST) == ip_address
+            ):
+                return self.async_abort(reason="already_configured")
 
         api_key = user_input.get(CONF_API_KEY)
         st_entry_unique_id = user_input.get(CONF_ST_ENTRY_UNIQUE_ID)
