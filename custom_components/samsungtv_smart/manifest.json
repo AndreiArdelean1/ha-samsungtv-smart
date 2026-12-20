@@ -2,7 +2,7 @@
   "domain": "samsungtv_smart",
   "name": "SamsungTV Smart",
   "after_dependencies": ["smartthings"],
-  "codeowners": ["@AndreiArdelean1"],
+  "codeowners": ["@AndreiArdelean1", "@ollo69", "@jaruba", "@screwdgeh"],
   "config_flow": true,
   "dependencies": ["http"],
   "dhcp": [{ "registered_devices": true }],
