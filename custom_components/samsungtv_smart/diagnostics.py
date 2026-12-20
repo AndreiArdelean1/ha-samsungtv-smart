@@ -40,7 +40,7 @@ async def async_get_config_entry_diagnostics(
         diag_data["config_data"] = async_redact_data(yaml_data, TO_REDACT)
 
     device_id = entry.data.get(CONF_ID, entry.entry_id)
-    hass_data = _async_device_ha_info(hass, device_id)
+    hass_data = _async_device_ha_info(hass, device_id, entry.entry_id)
     if hass_data:
         diag_data["device"] = hass_data
 
@@ -48,12 +48,16 @@ async def async_get_config_entry_diagnostics(
 
 
 @callback
-def _async_device_ha_info(hass: HomeAssistant, device_id: str) -> dict | None:
+def _async_device_ha_info(
+    hass: HomeAssistant, device_id: str, entry_id: str
+) -> dict | None:
     """Gather information how this TV device is represented in Home Assistant."""
 
     device_registry = dr.async_get(hass)
     entity_registry = er.async_get(hass)
-    hass_device = device_registry.async_get_device(identifiers={(DOMAIN, device_id)})
+    hass_device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, device_id), entry_id
+    )
     if not hass_device:
         return None
 
