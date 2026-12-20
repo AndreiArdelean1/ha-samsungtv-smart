@@ -212,20 +212,20 @@ class SamsungTVAsyncRest:
         """Initialize the class."""
         self._host = host
         self._session = session
-        self._timeout = None if timeout == 0 else timeout
+        self._timeout = aiohttp.ClientTimeout(total=timeout or 10)
 
     async def _rest_request(self, target: str, method: str = "GET") -> dict[str, Any]:
         """Perform async rest request."""
         url = _format_rest_url(self._host, target)
         try:
             if method == "POST":
-                req = self._session.post(url, timeout=self._timeout, verify_ssl=False)
+                req = self._session.post(url, timeout=self._timeout)
             elif method == "PUT":
-                req = self._session.put(url, timeout=self._timeout, verify_ssl=False)
+                req = self._session.put(url, timeout=self._timeout)
             elif method == "DELETE":
-                req = self._session.delete(url, timeout=self._timeout, verify_ssl=False)
+                req = self._session.delete(url, timeout=self._timeout)
             else:
-                req = self._session.get(url, timeout=self._timeout, verify_ssl=False)
+                req = self._session.get(url, timeout=self._timeout)
             async with req as resp:
                 return _process_api_response(await resp.text())
         except (aiohttp.ClientError, TimeoutError) as ex:
