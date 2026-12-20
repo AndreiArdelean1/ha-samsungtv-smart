@@ -13,6 +13,7 @@ which itself started from [SamsungTV Tizen](https://github.com/jaruba/ha-samsung
 
 # Features
 
+* Finds TVs on your network and follows them when their IP address changes
 * Send keys and chained keys with Home Assistant actions
 * Supports assistant commands (Google Home; Alexa should work too, but is untested)
 * Extended volume control
@@ -74,10 +75,15 @@ starting configuration.
 
 [![Add the SamsungTV Smart integration to your Home Assistant.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=samsungtv_smart)
 
+Turned-on TVs on your network are usually discovered: they show up under **Discovered** in Settings > Devices &
+services, with their address and name filled in. Click **Add** and continue from step 2. Otherwise:
+
 1. In Home Assistant, go to Settings > Devices & services > Add integration and search for **SamsungTV Smart**.
 2. Enter the TV's IP address and entity name. To enable SmartThings, select an existing native SmartThings entry or enter a personal access token, not both. Then click 'Submit'.
 3. **Important**: look for your TV screen and confirm **immediately** with OK if a popup appear.
 4. Congrats! You're all set!
+
+If a configured TV gets a new IP address, Home Assistant picks it up when it sees the TV on the network again.
 
 **Note**: be sure that your TV and HA are connected to the same VLAN. Websocket connection through different VLAN normally
 not work because not supported by Samsung TV.

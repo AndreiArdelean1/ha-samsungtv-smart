@@ -6,6 +6,7 @@ import logging
 from numbers import Number
 import socket
 from typing import Any
+from urllib.parse import urlparse
 
 from homeassistant.components.binary_sensor import DOMAIN as BS_DOMAIN
 from homeassistant.config_entries import (
@@ -30,7 +31,7 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     EntitySelector,
@@ -41,6 +42,8 @@ from homeassistant.helpers.selector import (
     SelectSelectorConfig,
     SelectSelectorMode,
 )
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+from homeassistant.helpers.service_info.ssdp import SsdpServiceInfo
 import voluptuous as vol
 
 from . import (
@@ -307,6 +310,59 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
             result = await self._try_connect()
 
         return await self._manage_result(result, True)
+
+    async def async_step_ssdp(
+        self, discovery_info: SsdpServiceInfo
+    ) -> ConfigFlowResult:
+        """Handle a TV found with SSDP: fill in the form for the user."""
+        host = urlparse(discovery_info.ssdp_location or "").hostname
+        if not host:
+            return self.async_abort(reason="not_supported")
+
+        session = async_get_clientsession(self.hass)
+        device_info = await get_device_info(host, session)
+        if not device_info:
+            return self.async_abort(reason="not_supported")
+
+        unique_id = device_info.get(ATTR_DEVICE_ID) or device_info.get(ATTR_DEVICE_MAC)
+        if unique_id:
+            await self.async_set_unique_id(unique_id)
+            # a configured TV that changed address gets the new one
+            self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        self._async_abort_entries_match({CONF_HOST: host})
+
+        model = device_info.get(ATTR_DEVICE_MODEL) or "Samsung TV"
+        name = device_info.get(ATTR_DEVICE_NAME) or model
+        title = name if name == model else f"{name} ({model})"
+        self.context["title_placeholders"] = {"model": title}
+        self._user_data = {CONF_HOST: host, CONF_NAME: name}
+        if api_key := self._get_api_key():
+            self._user_data[CONF_API_KEY] = api_key
+        return self._show_form()
+
+    async def async_step_dhcp(
+        self, discovery_info: DhcpServiceInfo
+    ) -> ConfigFlowResult:
+        """Update the address of a configured TV that got a new one."""
+        mac = dr.format_mac(discovery_info.macaddress)
+        for entry in self._async_current_entries(include_ignore=False):
+            if not (entry_mac := entry.data.get(CONF_MAC)):
+                continue
+            if dr.format_mac(entry_mac) != mac:
+                continue
+            if entry.data.get(CONF_HOST) != discovery_info.ip and not any(
+                other.data.get(CONF_HOST) == discovery_info.ip
+                for other in self._async_current_entries(include_ignore=False)
+            ):
+                _LOGGER.info(
+                    "TV %s has a new address: %s", entry.title, discovery_info.ip
+                )
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_HOST: discovery_info.ip}
+                )
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_abort(reason="already_configured")
+        return self.async_abort(reason="not_supported")
 
     async def async_step_stdevice(
         self, user_input: dict[str, Any] | None = None

@@ -5,6 +5,7 @@
   "codeowners": ["@AndreiArdelean1"],
   "config_flow": true,
   "dependencies": ["http"],
+  "dhcp": [{ "registered_devices": true }],
   "documentation": "https://github.com/AndreiArdelean1/ha-samsungtv-smart",
   "integration_type": "device",
   "iot_class": "local_polling",
@@ -15,5 +16,6 @@
     "wakeonlan>=3.1.0",
     "websocket-client>=1.8.0"
   ],
+  "ssdp": [{ "st": "urn:samsung.com:device:RemoteControlReceiver:1" }],
   "version": "0.0.0"
 }

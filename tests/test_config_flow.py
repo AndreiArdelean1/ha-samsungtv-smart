@@ -133,3 +133,103 @@ async def test_reconfigure_to_other_entry_host(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
     assert other.data[CONF_HOST] == "192.0.2.21"
+
+
+def _ssdp_info(host: str = HOST):
+    from homeassistant.helpers.service_info.ssdp import SsdpServiceInfo
+
+    return SsdpServiceInfo(
+        ssdp_usn=f"uuid:{DEVICE_ID}::urn:samsung.com:device:RemoteControlReceiver:1",
+        ssdp_st="urn:samsung.com:device:RemoteControlReceiver:1",
+        ssdp_location=f"http://{host}:7676/smp_15_",
+        upnp={},
+    )
+
+
+async def test_ssdp_discovery_fills_in_the_form(
+    hass: HomeAssistant, mock_connect, tv_http
+) -> None:
+    """A discovered TV opens the form with its address and name."""
+    from homeassistant.config_entries import SOURCE_SSDP
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_SSDP}, data=_ssdp_info()
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    schema = {str(key): key for key in result["data_schema"].schema}
+    assert schema[CONF_HOST].default() == HOST
+    # the fixture's "device" has no name, so the model stands in for it
+    assert schema[CONF_NAME].default() == "QE55Q80T"
+    flow = hass.config_entries.flow.async_get(result["flow_id"])
+    assert flow["context"]["title_placeholders"] == {"model": "QE55Q80T"}
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, CONF_NAME: NAME}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == DEVICE_ID
+
+
+async def test_ssdp_discovery_updates_a_moved_tv(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    """A configured TV found at a new address gets that address."""
+    import re
+
+    from .conftest import DEVICE_INFO
+
+    new_host = "192.0.2.21"
+    aioclient_mock.get(
+        re.compile(rf"^http://{re.escape(new_host)}:8001/api/v2/$"), json=DEVICE_INFO
+    )
+    entry = make_entry()
+    entry.add_to_hass(hass)
+
+    from homeassistant.config_entries import SOURCE_SSDP
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_SSDP}, data=_ssdp_info(new_host)
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == new_host
+
+
+async def test_ssdp_discovery_ignores_other_devices(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    """A device without the TV's REST API is not offered."""
+    import re
+
+    aioclient_mock.get(re.compile(r"^http://192\.0\.2\.30:8001/"), status=404)
+    from homeassistant.config_entries import SOURCE_SSDP
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_SSDP}, data=_ssdp_info("192.0.2.30")
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_supported"
+
+
+async def test_dhcp_updates_the_address(hass: HomeAssistant) -> None:
+    """DHCP for a configured TV with a new address updates the entry."""
+    from homeassistant.config_entries import SOURCE_DHCP
+    from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    with patch.object(hass.config_entries, "async_schedule_reload") as reload:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_DHCP},
+            data=DhcpServiceInfo(
+                ip="192.0.2.22",
+                hostname="tizen",
+                macaddress=MAC.replace(":", ""),
+            ),
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == "192.0.2.22"
+    reload.assert_called_once_with(entry.entry_id)
