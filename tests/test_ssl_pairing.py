@@ -3,9 +3,9 @@
 import base64
 import importlib.util
 import json
+from pathlib import Path
 import sys
 import types
-from pathlib import Path
 
 import pytest
 

@@ -4,20 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 import logging
-from socket import error as socketError
 from time import sleep
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
 import async_timeout
-import voluptuous as vol
-from wakeonlan import send_magic_packet
-from websocket import WebSocketTimeoutException
-
 from homeassistant.components import media_source
 from homeassistant.components.media_player import (
     ATTR_MEDIA_ENQUEUE,
@@ -57,6 +52,9 @@ from homeassistant.helpers.service import CONF_SERVICE_ENTITY_ID, async_call_fro
 from homeassistant.helpers.storage import STORAGE_DIR
 from homeassistant.util import Throttle, dt as dt_util
 from homeassistant.util.async_ import run_callback_threadsafe
+import voluptuous as vol
+from wakeonlan import send_magic_packet
+from websocket import WebSocketTimeoutException
 
 from . import get_smartthings_api_key
 from .api.samsungcast import SamsungCastTube
@@ -423,7 +421,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         for app_name, app_ids in app_list.items():
             try:
                 app_id_split = app_ids.split(ST_APP_SEPARATOR, 1)
-            except (ValueError, AttributeError):
+            except ValueError, AttributeError:
                 _LOGGER.warning(
                     "Invalid ID [%s] for App [%s] will be ignored."
                     " Use integration options to correct the App ID",
@@ -826,11 +824,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         try:
             async with async_timeout.timeout(ST_UPDATE_TIMEOUT):
                 await self._st.async_device_update(self._use_channel_info)
-        except (
-            asyncio.TimeoutError,
-            ClientConnectionError,
-            ClientResponseError,
-        ) as exc:
+        except (TimeoutError, ClientConnectionError, ClientResponseError) as exc:
             _LOGGER.debug("%s - SmartThings error: [%s]", self.entity_id, exc)
             self._st_last_exc = exc
             return False
@@ -881,7 +875,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         if self.state == MediaPlayerState.ON:
             if self._delayed_set_source:
                 difference = (
-                    datetime.now(timezone.utc) - self._delayed_set_source_time
+                    datetime.now(UTC) - self._delayed_set_source_time
                 ).total_seconds()
                 if difference > DELAYED_SOURCE_TIMEOUT:
                     self._delayed_set_source = None
@@ -958,7 +952,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             else:
                 _LOGGER.debug("Send command: invalid command type -> %s", command_type)
 
-        except (ConnectionResetError, AttributeError, BrokenPipeError):
+        except ConnectionResetError, AttributeError, BrokenPipeError:
             _LOGGER.debug(
                 "Error in send_command() -> ConnectionResetError/AttributeError/BrokenPipeError"
             )
@@ -1221,7 +1215,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             try:
                 send_magic_packet(self._mac, ip_address=ip_address)
                 send_success = True
-            except socketError as exc:
+            except OSError as exc:
                 _LOGGER.warning(
                     "Failed tentative n.%s to send WOL packet: %s",
                     i,
@@ -1730,7 +1724,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         if self.state != MediaPlayerState.ON:
             if await self._async_turn_on():
                 self._delayed_set_source = source
-                self._delayed_set_source_time = datetime.now(timezone.utc)
+                self._delayed_set_source_time = datetime.now(UTC)
             return
 
         if self._source_list and source in self._source_list:

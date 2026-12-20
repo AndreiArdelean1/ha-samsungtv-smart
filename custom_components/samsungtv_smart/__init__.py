@@ -11,9 +11,6 @@ import socket
 
 from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
 import async_timeout
-import voluptuous as vol
-from websocket import WebSocketException
-
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -39,6 +36,8 @@ import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import STORAGE_DIR
 from homeassistant.helpers.typing import ConfigType
+import voluptuous as vol
+from websocket import WebSocketException
 
 from .api.samsungws import ConnectionFailure, SamsungTVWS
 from .api.smartthings import SmartThingsTV
@@ -158,8 +157,8 @@ def tv_url(host: str, address: str = "") -> str:
 
 def is_min_ha_version(min_ha_major_ver: int, min_ha_minor_ver: int) -> bool:
     """Check if HA version at least a specific version."""
-    return MAJOR_VERSION > min_ha_major_ver or (
-        MAJOR_VERSION == min_ha_major_ver and MINOR_VERSION >= min_ha_minor_ver
+    return min_ha_major_ver < MAJOR_VERSION or (
+        min_ha_major_ver == MAJOR_VERSION and min_ha_minor_ver <= MINOR_VERSION
     )
 
 
@@ -231,7 +230,7 @@ def _migrate_token(hass: HomeAssistant, entry: ConfigEntry, hostname: str) -> No
             return
 
     try:
-        with open(token_file, "r", encoding="utf-8") as os_token_file:
+        with open(token_file, encoding="utf-8") as os_token_file:
             token = os_token_file.readline()
     except Exception as exc:  # pylint: disable=broad-except
         _LOGGER.error("Error reading token file %s: %s", token_file, str(exc))
@@ -390,12 +389,12 @@ async def _register_logo_paths(hass: HomeAssistant) -> str | None:
 async def get_device_info(hostname: str, session: ClientSession) -> dict:
     """Try retrieve device information"""
     try:
-        async with async_timeout.timeout(2):
-            async with session.get(
-                tv_url(host=hostname), raise_for_status=True
-            ) as resp:
-                info = await resp.json()
-    except (asyncio.TimeoutError, ClientConnectionError):
+        async with (
+            async_timeout.timeout(2),
+            session.get(tv_url(host=hostname), raise_for_status=True) as resp,
+        ):
+            info = await resp.json()
+    except TimeoutError, ClientConnectionError:
         _LOGGER.warning("Error getting HTTP device info for TV: %s", hostname)
         return {}
 
@@ -459,7 +458,6 @@ class SamsungTVInfo:
             port_list = (8001, 8002)
 
         for index, port in enumerate(port_list):
-
             timeout = 45  # We need this high timeout because waiting for TV auth popup
             token = None
             if len(port_list) > 2 and index == 0:
@@ -473,13 +471,15 @@ class SamsungTVInfo:
                     str(port),
                     " with existing token" if token else "",
                 )
-                with SamsungTVWS(
-                    name=f"{WS_PREFIX} {self._ws_name}",  # this is the name shown in the TV
-                    host=self._hostname,
-                    port=port,
-                    token=token,
-                    timeout=timeout,
-                ) as remote:
+                with (
+                    SamsungTVWS(
+                        name=f"{WS_PREFIX} {self._ws_name}",  # this is the name shown in the TV
+                        host=self._hostname,
+                        port=port,
+                        token=token,
+                        timeout=timeout,
+                    ) as remote
+                ):
                     remote.open()
                     self._ws_token = remote.token
                 _LOGGER.info("Found working configuration using port %s", str(port))

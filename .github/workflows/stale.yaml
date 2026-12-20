@@ -1,13 +1,10 @@
-# This workflow warns and then closes issues and PRs that have had no activity for a specified amount of time.
-#
-# You can adjust the behavior by modifying this file.
-# For more information, see:
-# https://github.com/actions/stale
-name: "Close stale issues and PRs"
+# Warns and then closes issues that have had no activity for a while.
+# See https://github.com/actions/stale
+name: Close stale issues
 
 on:
   schedule:
-  - cron: "0 2 * * *"
+    - cron: "0 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,20 +13,18 @@ permissions:
 jobs:
   stale:
     permissions:
-      issues: write  # for actions/stale to close stale issues
-      pull-requests: write  # for actions/stale to close stale PRs
+      issues: write # to label and close stale issues
+      pull-requests: write # actions/stale reads PRs too, though none are closed
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/stale@v10
-      with:
-        stale-issue-message: 'This issue is stale because it has been open 45 days with no activity. Remove stale label or comment or this will be closed in 7 days.'
-        stale-pr-message: 'This PR is stale because it has been open 60 days with no activity. Remove stale label or comment or this will be closed in 10 days.'
-        close-issue-message: 'This issue was closed because it has been stalled for 7 days with no activity.'
-        close-pr-message: 'This PR was closed because it has been stalled for 10 days with no activity.'
-        exempt-issue-labels: 'Feature Request,documentation'
-        days-before-issue-stale: 45
-        days-before-pr-stale: -1
-        days-before-issue-close: 7
-        days-before-pr-close: -1
-        ascending: true
-        operations-per-run: 400
+      - uses: actions/stale@1e223db275d687790206a7acac4d1a11bd6fe629 # v10.4.0
+        with:
+          stale-issue-message: "This issue is stale because it has been open 45 days with no activity. Remove stale label or comment or this will be closed in 7 days."
+          close-issue-message: "This issue was closed because it has been stalled for 7 days with no activity."
+          exempt-issue-labels: "Feature Request,documentation"
+          days-before-issue-stale: 45
+          days-before-pr-stale: -1
+          days-before-issue-close: 7
+          days-before-pr-close: -1
+          ascending: true
+          operations-per-run: 400

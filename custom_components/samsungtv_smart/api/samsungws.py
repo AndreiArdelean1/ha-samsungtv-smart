@@ -24,7 +24,7 @@ Copyright (C) 2020 Ollo69
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 import json
 import logging
@@ -80,7 +80,7 @@ def gen_uuid() -> str:
 
 def aware_utcnow() -> datetime:
     """Return current UTC time with timezone info."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def kill_subprocess(
@@ -271,7 +271,7 @@ class SamsungTVWS:
         self.connection = None
         self._artmode_status = ArtModeStatus.Unsupported
         self._power_on_requested = False
-        self._power_on_requested_time = datetime.min.replace(tzinfo=timezone.utc)
+        self._power_on_requested_time = datetime.min.replace(tzinfo=UTC)
         self._power_on_delay = DEFAULT_POWER_ON_DELAY
         self._power_on_artmode = False
 
@@ -282,24 +282,24 @@ class SamsungTVWS:
         self._last_running_scan = aware_utcnow()
         self._app_type = {}
         self._sync_lock = Lock()
-        self._last_app_scan = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_app_scan = datetime.min.replace(tzinfo=UTC)
 
         self._ping_thread = None
         self._ping_thread_run = False
 
         self._ws_remote = None
         self._client_remote = None
-        self._last_ping = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_ping = datetime.min.replace(tzinfo=UTC)
         self._is_connected = False
 
         self._ws_control = None
         self._client_control = None
-        self._last_control_ping = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_control_ping = datetime.min.replace(tzinfo=UTC)
         self._is_control_connected = False
 
         self._ws_art = None
         self._client_art = None
-        self._last_art_ping = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_art_ping = datetime.min.replace(tzinfo=UTC)
         self._client_art_supported = 2
 
         self._ping = Ping(self.host)
@@ -370,7 +370,7 @@ class SamsungTVWS:
         """Get current token."""
         if self.token_file is not None:
             try:
-                with open(self.token_file, "r", encoding="utf-8") as token_file:
+                with open(self.token_file, encoding="utf-8") as token_file:
                     return token_file.readline()
             except Exception as exc:  # pylint: disable=broad-except
                 _LOGGING.error("Failed to read TV token file: %s", str(exc))
@@ -563,9 +563,7 @@ class SamsungTVWS:
             if self._status_callback is not None:
                 self._status_callback()
         elif self._is_auth_pending(response):
-            _LOGGING.info(
-                "Waiting for TV authorization on %s:%s", self.host, self.port
-            )
+            _LOGGING.info("Waiting for TV authorization on %s:%s", self.host, self.port)
         elif event == "ed.installedApp.get":
             _LOGGING.debug("Message remote: received installedApp")
             self._handle_installed_app(response)

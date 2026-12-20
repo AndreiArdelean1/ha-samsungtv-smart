@@ -3,9 +3,8 @@
 import json
 from unittest.mock import Mock
 
-import pytest
-
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNKNOWN
+import pytest
 
 from custom_components.samsungtv_smart.api.samsungws import ArtModeStatus, SamsungTVWS
 from custom_components.samsungtv_smart.media_player import (

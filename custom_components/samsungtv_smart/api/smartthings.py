@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from asyncio import TimeoutError as AsyncTimeoutError
 from collections.abc import Callable
 from datetime import timedelta
 from enum import Enum
@@ -10,8 +9,8 @@ import json
 import logging
 
 from aiohttp import ClientConnectionError, ClientResponseError, ClientSession
-
 from homeassistant.util import Throttle
+import contextlib
 
 API_BASEURL = "https://api.smartthings.com/v1"
 API_DEVICES = f"{API_BASEURL}/devices"
@@ -318,10 +317,8 @@ class SmartThingsTV:
         load_list = []
         json_list = dev_data.get(list_name, {}).get("value")
         if json_list:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 load_list = json.loads(json_list)
-            except (TypeError, ValueError):
-                pass
         return load_list
 
     @staticmethod
@@ -452,11 +449,7 @@ class SmartThingsTV:
 
         try:
             is_online = await self.async_device_health()
-        except (
-            AsyncTimeoutError,
-            ClientConnectionError,
-            ClientResponseError,
-        ):
+        except TimeoutError, ClientConnectionError, ClientResponseError:
             self._state = STStatus.STATE_UNKNOWN
             return
 
