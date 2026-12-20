@@ -36,7 +36,7 @@ from homeassistant.helpers.typing import ConfigType
 import voluptuous as vol
 from websocket import WebSocketException
 
-from .api.samsungws import ConnectionFailure, SamsungTVWS
+from .api.samsungws import ConnectionFailure, SamsungTVWS, url_host
 from .api.smartthings import SmartThingsTV
 from .const import (
     ATTR_DEVICE_MAC,
@@ -149,7 +149,7 @@ _LOGGER = logging.getLogger(__name__)
 
 def tv_url(host: str, address: str = "") -> str:
     """Return url to the TV."""
-    return f"http://{host}:8001/api/v2/{address}"
+    return f"http://{url_host(host)}:8001/api/v2/{address}"
 
 
 @callback

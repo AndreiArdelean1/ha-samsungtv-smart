@@ -7,6 +7,8 @@ from xml.sax.saxutils import escape
 
 from aiohttp import ClientSession
 
+from .samsungws import url_host
+
 DEFAULT_TIMEOUT = 0.2
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,7 +58,7 @@ class SamsungUPnP:
             async with (
                 asyncio.timeout(timeout),
                 self._session.post(
-                    f"http://{self._host}:9197/upnp/control/{protocole}1",
+                    f"http://{url_host(self._host)}:9197/upnp/control/{protocole}1",
                     headers=headers,
                     data=body,
                     raise_for_status=True,

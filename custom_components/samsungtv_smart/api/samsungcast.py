@@ -8,12 +8,14 @@ import xml.etree.ElementTree as ET
 from casttube import YouTubeSession
 import requests
 
+from .samsungws import url_host
+
 _LOGGER = logging.getLogger(__name__)
 
 
 def _format_url(host: str, app: str) -> str:
     """Return URL used to retrieve screen id."""
-    return f"http://{host}:8080/ws/app/{app}"
+    return f"http://{url_host(host)}:8080/ws/app/{app}"
 
 
 class CastTubeNotSupported(Exception):

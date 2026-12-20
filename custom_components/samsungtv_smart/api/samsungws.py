@@ -26,6 +26,7 @@ from __future__ import annotations
 import base64
 from datetime import UTC, datetime
 from enum import Enum
+import ipaddress
 import json
 import logging
 import re
@@ -53,6 +54,14 @@ PING_TIMEOUT = 3
 TYPE_DEEP_LINK = "DEEP_LINK"
 TYPE_NATIVE_LAUNCH = "NATIVE_LAUNCH"
 
+# Events some TVs send before ms.channel.connect when a connection opens
+_IGNORE_EVENTS_AT_STARTUP = (
+    "ed.edenTV.update",
+    "ms.voiceApp.hide",
+    "ms.remote.touchEnable",
+    "ms.remote.touchDisable",
+)
+
 _WS_ENDPOINT_REMOTE_CONTROL = "/api/v2/channels/samsung.remote.control"
 _WS_ENDPOINT_APP_CONTROL = "/api/v2"
 _WS_ENDPOINT_ART = "/api/v2/channels/com.samsung.art-app"
@@ -69,9 +78,19 @@ def _set_ws_logger_level(level: int = logging.CRITICAL) -> None:
         ws_logger.setLevel(level)
 
 
+def url_host(host: str) -> str:
+    """Return the host as written in a URL, with an IPv6 address in brackets."""
+    try:
+        if ipaddress.ip_address(host.strip("[]")).version == 6:
+            return f"[{host.strip('[]')}]"
+    except ValueError:
+        pass
+    return host
+
+
 def _format_rest_url(host: str, append: str = "") -> str:
     """Return URL used for rest commands."""
-    return f"http://{host}:8001/api/v2/{append}"
+    return f"http://{url_host(host)}:8001/api/v2/{append}"
 
 
 def gen_uuid() -> str:
@@ -138,6 +157,7 @@ class Ping:
     def __init__(self, host):
         """Initialize the object."""
         self._ip_address = host
+        self._ping_error_logged = False
         if sys.platform == "win32":
             self._ping_cmd = ["ping", "-n", "1", "-w", "2000", host]
         else:
@@ -151,9 +171,22 @@ class Ping:
 
     def _ping(self):
         """Send ICMP echo request and return True if success."""
-        with subprocess.Popen(
-            self._ping_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-        ) as pinger:
+        try:
+            pinger = subprocess.Popen(
+                self._ping_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            )
+        except OSError as exc:
+            # e.g. no ping command in the container: say it once, not every poll
+            if not self._ping_error_logged:
+                _LOGGING.warning(
+                    "Unable to run the ping command (%s). Set a port to use in the"
+                    " integration options to check the status of TV %s",
+                    exc,
+                    self._ip_address,
+                )
+                self._ping_error_logged = True
+            return False
+        with pinger:
             try:
                 pinger.communicate(timeout=1 + PING_TIMEOUT)
                 return pinger.returncode == 0
@@ -165,9 +198,14 @@ class Ping:
 
     def _ping_socket(self, port):
         """Check if port is available and return True if success."""
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(PING_TIMEOUT - 1)
-            return sock.connect_ex((self._ip_address, port)) == 0
+        # create_connection works with IPv4 and IPv6 addresses and with host names
+        try:
+            with socket.create_connection(
+                (self._ip_address.strip("[]"), port), timeout=PING_TIMEOUT - 1
+            ):
+                return True
+        except OSError:
+            return False
 
 
 class ConnectionFailure(Exception):
@@ -356,7 +394,7 @@ class SamsungTVWS:
     def _format_websocket_url(self, path, is_ssl=False, use_token=True):
         scheme = "wss" if is_ssl else "ws"
 
-        base_uri = f"{scheme}://{self.host}:{self.port}"
+        base_uri = f"{scheme}://{url_host(self.host)}:{self.port}"
         ws_uri = urljoin(base_uri, path)
         query = {"name": self._serialize_string(self.name)}
         if is_ssl and use_token:
@@ -1167,6 +1205,8 @@ class SamsungTVWS:
                     if token:
                         self._set_token(token)
                     break
+                if event in _IGNORE_EVENTS_AT_STARTUP:
+                    continue
                 if is_ssl and self._is_auth_pending(response):
                     _LOGGING.info(
                         "Waiting for TV authorization on %s:%s", self.host, self.port
