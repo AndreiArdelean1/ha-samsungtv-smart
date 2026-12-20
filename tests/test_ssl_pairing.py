@@ -22,7 +22,7 @@ class _FakeSocket:
             raise TimeoutError("no more frames")
         return self.messages.pop(0)
 
-    def close(self):
+    def close(self, **_kwargs):
         self.closed = True
 
 
