@@ -1,19 +1,15 @@
 select_picture_mode:
-  name: Select Picture Mode
-  description: Send to samsung TV the command to change picture mode.
+  name: Select picture mode
+  description: Changes the picture mode of the TV (needs SmartThings).
+  target:
+    entity:
+      integration: samsungtv_smart
+      domain: media_player
   fields:
-    entity_id:
-      name: Entity Name
-      description: Name of the target entity
-      required: true
-      example: "media_player.tv"
-      selector:
-        entity:
-          integration: samsungtv_smart
     picture_mode:
-      name: Picture Mode
-      description: Name of the picture mode to switch to. Possible options
-        can be found in the picture_mode_list state attribute.
+      name: Picture mode
+      description: Name of the picture mode to switch to. The available modes are
+        in the picture_mode_list attribute of the media player.
       required: true
       example: "Standard"
       selector:
@@ -21,13 +17,8 @@ select_picture_mode:
 
 set_art_mode:
   name: Set Art Mode
-  description: Send to samsung TV the command to set art mode.
-  fields:
-    entity_id:
-      name: Entity Name
-      description: Name of the target entity
-      required: true
-      example: "media_player.tv"
-      selector:
-        entity:
-          integration: samsungtv_smart
+  description: Switches a Frame TV to Art Mode.
+  target:
+    entity:
+      integration: samsungtv_smart
+      domain: media_player
