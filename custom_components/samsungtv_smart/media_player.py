@@ -59,8 +59,12 @@ from websocket import WebSocketException, WebSocketTimeoutException
 from . import SamsungTVConfigEntry, get_smartthings_api_key
 from .api.samsungcast import CastTubeNotSupported, SamsungCastTube
 from .api.samsungws import (
+    DEFAULT_APP_TYPE,
+    App,
     ArtModeStatus,
     ConnectionFailure,
+    HttpApiError,
+    ResponseError,
     SamsungTVAsyncRest,
     SamsungTVWS,
 )
@@ -134,6 +138,8 @@ KEY_SUB_CHANNEL = "KEY_PLUS100"
 POWER_OFF_DELAY = 20
 POWER_ON_DELAY = 20
 DEVICE_INFO_RETRY = timedelta(seconds=60)
+# how long the TV gets to send its app list before the known apps are checked
+APP_LIST_WAIT = timedelta(seconds=20)
 ATTR_TV_MODE = "tv_mode"
 TV_MODE_ART = "art"
 TV_MODE_TV = "tv"
@@ -312,6 +318,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
         self._source_list = None
         self._dump_apps = True
         self._app_list = None
+        self._apps_found_over_rest = False
         self._app_list_st = None
         self._channel_list = None
 
@@ -727,6 +734,53 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
             self._source_list = st_source_list
             self._default_source_used = False
 
+    async def _async_find_apps_without_list(self) -> None:
+        """Find the known apps over REST when the TV doesn't send its app list.
+
+        TVs from 2020 on (Tizen 5 and newer) don't answer the request for the
+        list of installed apps, so without a configured list no app showed up.
+        """
+        if self._apps_found_over_rest or self._app_list is not None:
+            return
+        if self._ws.installed_app or not self._ws.is_connected:
+            return
+        requested_at = self._ws.apps_requested_at
+        if requested_at is None or dt_util.utcnow() - requested_at < APP_LIST_WAIT:
+            return
+
+        app_ids = list(STD_APP_LIST)
+        results = await asyncio.gather(
+            *(self._rest_api.async_rest_app_status(app_id) for app_id in app_ids),
+            return_exceptions=True,
+        )
+        apps: dict[str, App] = {}
+        answered = False
+        for app_id, info in zip(app_ids, results, strict=True):
+            if isinstance(info, (HttpApiError, ResponseError)):
+                _LOGGER.debug(
+                    "%s - App %s not checked: %s", self.entity_id, app_id, info
+                )
+                continue
+            if isinstance(info, BaseException):
+                raise info
+            answered = True
+            # an installed app answers with its id; others with an error
+            if isinstance(info, dict) and info.get("id") == app_id:
+                name = info.get("name") or app_id
+                apps[app_id] = App(app_id, name, DEFAULT_APP_TYPE)
+
+        if not answered:
+            # the TV didn't answer at all: try again at the next update
+            return
+        self._apps_found_over_rest = True
+        _LOGGER.debug(
+            "%s - TV sent no app list, apps found over REST: %s",
+            self.entity_id,
+            [app.app_name for app in apps.values()],
+        )
+        if apps:
+            self._ws.set_installed_apps(apps)
+
     def _gen_installed_app_list(self):
         """Get apps installed on TV."""
 
@@ -990,6 +1044,7 @@ class SamsungTVDevice(SamsungTVEntity, MediaPlayerEntity):
                 else:
                     await self._async_select_source_delayed(self._delayed_set_source)
             await self._async_load_device_info()
+            await self._async_find_apps_without_list()
             await self._update_volume_info()
             self._get_running_app()
             await self._update_media()

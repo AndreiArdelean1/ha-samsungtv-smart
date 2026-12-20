@@ -48,6 +48,7 @@ from .shortcuts import SamsungTVShortcuts
 
 DEFAULT_POWER_ON_DELAY = 120
 MIN_APP_SCAN_INTERVAL = 9
+DEFAULT_APP_TYPE = 2  # DEEP_LINK
 MAX_APP_VALIDITY_SEC = 60
 MAX_WS_PING_INTERVAL = 10
 ART_STATUS_INTERVAL = 15
@@ -334,6 +335,7 @@ class SamsungTVWS:
         self._power_on_artmode = False
 
         self._installed_app = {}
+        self._apps_requested_at: datetime | None = None
         self._running_apps: dict[str, datetime] = {}
         self._running_app: str | None = None
         self._running_app_changed: bool | None = None
@@ -669,6 +671,7 @@ class SamsungTVWS:
     def _request_apps_list(self):
         """Request to the TV the list of installed apps."""
         _LOGGING.debug("Request app list")
+        self._apps_requested_at = aware_utcnow()
         self._ws_send(
             {
                 "method": "ms.channel.emit",
@@ -679,18 +682,37 @@ class SamsungTVWS:
 
     def _handle_installed_app(self, response):
         """Manage the list of installed apps received from the TV."""
-        list_app = (response.get("data") or {}).get("data") or []
+        data = response.get("data")
+        # the list is usually in data.data; accept it directly in data too
+        list_app = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(list_app, list):
+            _LOGGING.debug("Ignored invalid app list: %s", data)
+            return
         installed_app = {}
         for app_info in list_app:
-            try:
-                app_id = app_info["appId"]
-                app = App(app_id, app_info["name"], app_info["app_type"])
-            except KeyError, TypeError:
+            app_id = app_info.get("appId") if isinstance(app_info, dict) else None
+            if not app_id or not isinstance(app_id, str):
                 _LOGGING.debug("Ignored invalid app info: %s", app_info)
                 continue
+            app_type = app_info.get("app_type")
+            app = App(
+                app_id,
+                app_info.get("name") or app_id,
+                app_type if isinstance(app_type, int) else DEFAULT_APP_TYPE,
+            )
             _LOGGING.debug("Found app: %s", app_id)
             installed_app[app_id] = app
         self._installed_app = installed_app
+
+    @property
+    def apps_requested_at(self) -> datetime | None:
+        """Return when the list of installed apps was last asked to the TV."""
+        return self._apps_requested_at
+
+    def set_installed_apps(self, apps: dict[str, App]) -> None:
+        """Use apps found another way when the TV doesn't send its list."""
+        if not self._installed_app:
+            self._installed_app = apps
 
     def _client_control_thread(self):
         """Start the client control WS thread used to manage running apps."""
