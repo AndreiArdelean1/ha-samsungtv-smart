@@ -356,7 +356,7 @@ async def test_tv_off_and_rejected_token(
 
 
 async def test_pairs_when_the_tv_is_on(
-    hass: HomeAssistant, mock_ws, tv_http, tv
+    hass: HomeAssistant, mock_ws, tv_http, tv, caplog
 ) -> None:
     """A TV with IP Remote on is asked to pair, once each time it is on."""
     tv.allow = False
@@ -370,6 +370,7 @@ async def test_pairs_when_the_tv_is_on(
         await coordinator.async_refresh()
     assert tv.pair_requests() == 1
     assert CONF_IP_CONTROL_TOKEN not in entry.data
+    assert "To stop this, choose Sound output" in caplog.text
 
     # off then on: asked again, and allowed this time
     tv.reachable = False

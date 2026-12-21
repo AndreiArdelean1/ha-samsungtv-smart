@@ -300,6 +300,7 @@ class IPControlCoordinator(DataUpdateCoordinator[SoundOutputState]):
         self.client = client
         # the TV was asked to pair since it was last off
         self._pair_asked = pair_declined
+        self._pair_timeout_logged = False
 
     async def _async_update_data(self) -> SoundOutputState:
         """Read the sound output and the external devices."""
@@ -344,11 +345,15 @@ class IPControlCoordinator(DataUpdateCoordinator[SoundOutputState]):
         try:
             token = await self.client.async_pair()
         except IPControlTimeoutError:
-            _LOGGER.warning(
+            # each time the TV is turned on: a warning only the first time
+            _LOGGER.log(
+                logging.INFO if self._pair_timeout_logged else logging.WARNING,
                 "%s: IP Control wasn't allowed on the TV in time. It is asked again"
-                " the next time the TV is turned on",
+                " the next time the TV is turned on. To stop this, choose Sound"
+                " output (IP Control) > Turn off in the integration options",
                 title,
             )
+            self._pair_timeout_logged = True
             return False
         except IPControlError as exc:
             _LOGGER.warning("%s: IP Control pairing failed: %s", title, exc)
