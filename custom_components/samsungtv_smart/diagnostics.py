@@ -15,7 +15,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .const import DATA_CFG_YAML, DOMAIN
+from .const import CONF_IP_CONTROL_TOKEN, DATA_CFG_YAML, DOMAIN
 
 # The unique id is the TV's id or MAC address.
 TO_REDACT = {
@@ -23,6 +23,7 @@ TO_REDACT = {
     CONF_BROADCAST_ADDRESS,
     CONF_DEVICE_ID,
     CONF_ID,
+    CONF_IP_CONTROL_TOKEN,
     CONF_MAC,
     CONF_TOKEN,
     "unique_id",

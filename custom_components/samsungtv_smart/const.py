@@ -62,6 +62,10 @@ CONF_USE_ST_STATUS_INFO = "use_st_status_info"
 CONF_WOL_REPEAT = "wol_repeat"
 CONF_WS_NAME = "ws_name"
 
+# IP Control (local JSON-RPC), paired separately from the websocket remote
+CONF_IP_CONTROL_PORT = "ip_control_port"
+CONF_IP_CONTROL_TOKEN = "ip_control_token"
+
 # for SmartThings integration api key usage
 CONF_ST_ENTRY_UNIQUE_ID = "st_entry_unique_id"
 CONF_USE_ST_INT_API_KEY = "use_st_int_api_key"  # obsolete used for migration

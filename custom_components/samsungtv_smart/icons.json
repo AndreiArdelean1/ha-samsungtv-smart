@@ -3,6 +3,9 @@
     "select": {
       "picture_mode": {
         "default": "mdi:image-filter-hdr"
+      },
+      "sound_output": {
+        "default": "mdi:speaker"
       }
     }
   }

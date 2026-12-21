@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
 from typing import Any
@@ -24,6 +25,14 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .api.ipcontrol import (
+    ExternalSpeaker,
+    IPControlAuthError,
+    IPControlConnectionError,
+    IPControlError,
+    IPControlNotSupportedError,
+    SamsungIPControl,
+)
 from .api.smartthings import SmartThingsTV
 from .const import CONF_ST_ENTRY_UNIQUE_ID, CONF_USE_ST_CHANNEL_INFO, DOMAIN
 
@@ -236,3 +245,66 @@ class SmartThingsCoordinator(DataUpdateCoordinator[None]):
         except (TimeoutError, ClientConnectionError) as exc:
             raise UpdateFailed(f"SmartThings not reachable: {exc!r}") from exc
         self._token_warning_logged = False
+
+
+IP_CONTROL_UPDATE_INTERVAL = timedelta(seconds=30)
+
+
+@dataclass
+class SoundOutputState:
+    """The TV's sound output, read over IP Control."""
+
+    # False while the TV doesn't answer, e.g. when it is off
+    reachable: bool = False
+    # as the TV reports it: "Internal", "External", or a device id
+    output: str | None = None
+    external_speakers: list[ExternalSpeaker] = field(default_factory=list)
+
+
+class IPControlCoordinator(DataUpdateCoordinator[SoundOutputState]):
+    """Poll the TV's sound output over IP Control."""
+
+    config_entry: ConfigEntry
+
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, client: SamsungIPControl
+    ) -> None:
+        """Initialize the coordinator."""
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} IP Control {entry.title}",
+            update_interval=IP_CONTROL_UPDATE_INTERVAL,
+            request_refresh_debouncer=Debouncer(
+                hass, _LOGGER, cooldown=1, immediate=True
+            ),
+        )
+        self.client = client
+        self._auth_warning_logged = False
+
+    async def _async_update_data(self) -> SoundOutputState:
+        """Read the sound output and the external devices."""
+        try:
+            output = await self.client.async_get_speaker()
+            try:
+                speakers = await self.client.async_get_external_speakers()
+            except IPControlNotSupportedError:
+                speakers = []
+        except IPControlConnectionError as exc:
+            # a TV that is off doesn't answer: not an error worth logging
+            _LOGGER.debug("%s: IP Control not reachable: %s", self.name, exc)
+            return SoundOutputState()
+        except IPControlAuthError as exc:
+            if not self._auth_warning_logged:
+                _LOGGER.warning(
+                    "%s: the TV rejected the IP Control token. Pair again in the"
+                    " integration options: Sound output (IP Control)",
+                    self.config_entry.title,
+                )
+                self._auth_warning_logged = True
+            raise UpdateFailed(f"IP Control token rejected: {exc}") from exc
+        except IPControlError as exc:
+            raise UpdateFailed(f"IP Control error: {exc}") from exc
+        self._auth_warning_logged = False
+        return SoundOutputState(True, output, speakers)

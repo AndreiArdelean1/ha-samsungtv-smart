@@ -89,7 +89,8 @@
           "init": "Standard options",
           "save_exit": "Save options and exit",
           "source_list": "Sources list configuration",
-          "sync_ent": "Synched entities configuration"
+          "sync_ent": "Synched entities configuration",
+          "ip_control": "Sound output (IP Control)"
         }
       },
       "adv_opt": {
@@ -129,16 +130,35 @@
         "data": {
           "source_list": "Sources list:"
         }
+      },
+      "ip_control": {
+        "title": "Sound output (IP Control)",
+        "description": "IP Control is a second local connection to the TV. It reads and changes the sound output: TV speaker, optical, or an HDMI ARC/eARC device. Samsung doesn't document it for home TVs, so it may not work on every model.",
+        "menu_options": {
+          "ip_control_pair": "Pair with the TV",
+          "ip_control_off": "Turn off and forget the pairing",
+          "menu": "Back"
+        }
+      },
+      "ip_control_pair": {
+        "title": "Pair IP Control",
+        "description": "1. On the TV, turn on IP Remote: Settings > General > Network > Expert Settings > IP Remote. On some models, turn on Power On with Mobile first.\n2. Keep the TV on, showing TV or an app, not Art Mode.\n3. Submit, then select Allow on the TV within 30 seconds.\n\nAfter pairing, the TV gets a Sound output entity."
       }
     },
     "error": {
-      "invalid_tv_list": "Invalid format. Please check documentation"
+      "invalid_tv_list": "Invalid format. Please check documentation",
+      "ip_control_cannot_connect": "The TV didn't answer. Check that it is on and that IP Remote is turned on.",
+      "ip_control_timeout": "The TV didn't confirm in time. Select Allow on the TV within 30 seconds, and make sure it isn't in Art Mode.",
+      "ip_control_failed": "The TV refused the pairing. See the log for details."
     }
   },
   "entity": {
     "select": {
       "picture_mode": {
         "name": "Picture mode"
+      },
+      "sound_output": {
+        "name": "Sound output"
       }
     }
   }

@@ -55,6 +55,12 @@ from . import (
     get_smartthings_api_key,
     get_smartthings_entries,
 )
+from .api.ipcontrol import (
+    IPControlConnectionError,
+    IPControlError,
+    IPControlTimeoutError,
+    SamsungIPControl,
+)
 from .api.smartthings import SmartThingsTV
 from .const import (
     ATTR_DEVICE_MAC,
@@ -70,6 +76,8 @@ from .const import (
     CONF_DEVICE_OS,
     CONF_DUMP_APPS,
     CONF_EXT_POWER_ENTITY,
+    CONF_IP_CONTROL_PORT,
+    CONF_IP_CONTROL_TOKEN,
     CONF_LOGO_OPTION,
     CONF_PING_PORT,
     CONF_POWER_ON_METHOD,
@@ -828,11 +836,68 @@ class OptionsFlowHandler(OptionsFlow):
                 "app_list",
                 "channel_list",
                 "sync_ent",
+                "ip_control",
                 "init",
                 "adv_opt",
                 "save_exit",
             ],
         )
+
+    async def async_step_ip_control(self, _=None) -> ConfigFlowResult:
+        """Handle the sound output (IP Control) menu."""
+        options = ["ip_control_pair"]
+        if self.config_entry.data.get(CONF_IP_CONTROL_TOKEN):
+            options.append("ip_control_off")
+        options.append("menu")
+        return self.async_show_menu(step_id="ip_control", menu_options=options)
+
+    async def async_step_ip_control_pair(self, user_input=None) -> ConfigFlowResult:
+        """Pair with the TV's IP Control; the TV asks the user to allow it."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            client = SamsungIPControl(self.config_entry.data[CONF_HOST])
+            try:
+                await client.async_pair()
+            except IPControlTimeoutError:
+                errors[CONF_BASE] = "ip_control_timeout"
+            except IPControlConnectionError:
+                errors[CONF_BASE] = "ip_control_cannot_connect"
+            except IPControlError as exc:
+                _LOGGER.warning("IP Control pairing failed: %s", exc)
+                errors[CONF_BASE] = "ip_control_failed"
+            else:
+                self._async_update_ip_control(
+                    {
+                        CONF_IP_CONTROL_PORT: client.port,
+                        CONF_IP_CONTROL_TOKEN: client.token,
+                    }
+                )
+                return await self.async_step_menu()
+        return self.async_show_form(
+            step_id="ip_control_pair", data_schema=vol.Schema({}), errors=errors or None
+        )
+
+    async def async_step_ip_control_off(self, _=None) -> ConfigFlowResult:
+        """Forget the IP Control token and remove the sound output entity."""
+        entry = self.config_entry
+        ent_reg = er.async_get(self.hass)
+        unique_id = f"{entry.data.get(CONF_ID, entry.entry_id)}_sound_output"
+        if entity_id := ent_reg.async_get_entity_id("select", DOMAIN, unique_id):
+            ent_reg.async_remove(entity_id)
+        self._async_update_ip_control({})
+        return await self.async_step_menu()
+
+    @callback
+    def _async_update_ip_control(self, settings: dict[str, Any]) -> None:
+        """Save the IP Control settings and reload the entry to apply them."""
+        entry = self.config_entry
+        data = {
+            key: value
+            for key, value in entry.data.items()
+            if key not in (CONF_IP_CONTROL_PORT, CONF_IP_CONTROL_TOKEN)
+        }
+        self.hass.config_entries.async_update_entry(entry, data={**data, **settings})
+        self.hass.config_entries.async_schedule_reload(entry.entry_id)
 
     async def async_step_save_exit(self, _) -> ConfigFlowResult:
         """Handle save and exit flow."""

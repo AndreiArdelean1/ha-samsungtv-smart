@@ -48,6 +48,8 @@ from .const import (
     CONF_APP_LIST,
     CONF_CHANNEL_LIST,
     CONF_DEVICE_NAME,
+    CONF_IP_CONTROL_PORT,
+    CONF_IP_CONTROL_TOKEN,
     CONF_LOAD_ALL_APPS,
     CONF_SCAN_APP_HTTP,
     CONF_SHOW_CHANNEL_NR,
@@ -89,7 +91,7 @@ DEVICE_INFO = {
 }
 
 if TYPE_CHECKING:
-    from .coordinator import SmartThingsCoordinator
+    from .coordinator import IPControlCoordinator, SmartThingsCoordinator
 
 SAMSMART_PLATFORM = [Platform.MEDIA_PLAYER, Platform.REMOTE, Platform.SELECT]
 
@@ -101,6 +103,7 @@ class SamsungTVData:
     # the entry's data with the settings from configuration.yaml
     config: dict[str, Any]
     st_coordinator: SmartThingsCoordinator | None = None
+    ip_coordinator: IPControlCoordinator | None = None
 
 
 type SamsungTVConfigEntry = ConfigEntry[SamsungTVData]
@@ -634,7 +637,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungTVConfigEntry) ->
         # errors don't stop the setup: the TV is still controlled locally
         await st_coordinator.async_refresh()
         entry.async_on_unload(st_coordinator.async_follow_smartthings_integration())
-    entry.runtime_data = SamsungTVData(config, st_coordinator)
+    ip_coordinator = None
+    if config.get(CONF_IP_CONTROL_TOKEN) and config.get(CONF_IP_CONTROL_PORT):
+        # late imports: the coordinator imports this module
+        from .api.ipcontrol import SamsungIPControl  # noqa: PLC0415
+        from .coordinator import IPControlCoordinator  # noqa: PLC0415
+
+        ip_coordinator = IPControlCoordinator(
+            hass,
+            entry,
+            SamsungIPControl(
+                config[CONF_HOST],
+                config[CONF_IP_CONTROL_PORT],
+                config[CONF_IP_CONTROL_TOKEN],
+            ),
+        )
+        await ip_coordinator.async_refresh()
+    entry.runtime_data = SamsungTVData(config, st_coordinator, ip_coordinator)
 
     entry.async_on_unload(entry.add_update_listener(_update_listener))
 

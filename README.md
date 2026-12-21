@@ -23,6 +23,8 @@ which itself started from [SamsungTV Tizen](https://github.com/jaruba/ha-samsung
 * SmartThings Cloud API for more: TV channel names, the selected HDMI source, picture and sound modes, and more keys
   to change the input source
 * Logos of TV channels (requires SmartThings) and apps
+* Sound output (TV speaker, optical, HDMI ARC/eARC device) over the TV's local IP Control, after pairing it in the
+  options (beta)
 
 ![N|Solid](https://i.imgur.com/8mCGZoO.png)
 ![N|Solid](https://i.imgur.com/t3e4bJB.png)
@@ -582,6 +584,28 @@ service: samsungtv_smart.select_picture_mode
 
 TVs linked to SmartThings also get a **Picture mode** select entity, which shows the current mode and changes it
 from the dashboard or from automations (`select.select_option`). It is unavailable while the TV is off.
+
+
+***Sound output (IP Control, beta)***
+---------------
+
+The **Sound output** select entity shows where the TV plays its sound and changes it: **TV speaker**, **Optical**,
+or a device connected over HDMI ARC/eARC, such as a soundbar. It uses IP Control, a second local connection to the
+TV. Samsung doesn't document IP Control for home TVs, so it may not work on every model. Bluetooth outputs aren't
+supported.
+
+To turn it on:
+
+1. On the TV, turn on IP Remote: **Settings > General > Network > Expert Settings > IP Remote** (the menu can differ
+   by model). On some models, turn on **Power On with Mobile** first.
+2. In Home Assistant, open the TV's integration options, tick **Show advanced options**, submit, and choose
+   **Sound output (IP Control)** > **Pair with the TV**.
+3. With the TV on, showing TV or an app (not Art Mode), submit and select **Allow** on the TV within 30 seconds.
+
+The entity is unavailable while the TV is off. For an external output, the TV reports only that the sound is
+external, not which output: the entity shows the one last chosen in Home Assistant, and is unknown when it was changed
+on the TV. Its `reported_output` attribute shows the value the TV reports, which helps when something doesn't
+match. To stop using it, choose **Turn off and forget the pairing** in the same menu.
 
 
 ***Set Art Mode (for TV that support it)***
