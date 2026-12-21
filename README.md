@@ -23,8 +23,8 @@ which itself started from [SamsungTV Tizen](https://github.com/jaruba/ha-samsung
 * SmartThings Cloud API for more: TV channel names, the selected HDMI source, picture and sound modes, and more keys
   to change the input source
 * Logos of TV channels (requires SmartThings) and apps
-* Sound output (TV speaker, optical, HDMI ARC/eARC device) over the TV's local IP Control, after pairing it in the
-  options (beta)
+* Sound output (TV speaker, optical, HDMI ARC/eARC device) over the TV's local IP Control, paired like the remote
+  control (beta)
 
 ![N|Solid](https://i.imgur.com/8mCGZoO.png)
 ![N|Solid](https://i.imgur.com/t3e4bJB.png)
@@ -594,18 +594,22 @@ or a device connected over HDMI ARC/eARC, such as a soundbar. It uses IP Control
 TV. Samsung doesn't document IP Control for home TVs, so it may not work on every model. Bluetooth outputs aren't
 supported.
 
-To turn it on:
+To turn it on, turn on IP Remote on the TV: **Settings > General > Network > Expert Settings > IP Remote** (the
+menu can differ by model). On some models, turn on **Power On with Mobile** first.
 
-1. On the TV, turn on IP Remote: **Settings > General > Network > Expert Settings > IP Remote** (the menu can differ
-   by model). On some models, turn on **Power On with Mobile** first.
-2. In Home Assistant, open the TV's integration options, tick **Show advanced options**, submit, and choose
-   **Sound output (IP Control)** > **Pair with the TV**.
-3. With the TV on, showing TV or an app (not Art Mode), submit and select **Allow** on the TV within 30 seconds.
+Home Assistant then pairs the same way as for the remote control: when you add the TV, or later when the TV is on and
+not paired yet, the TV asks to allow Home Assistant. Select **Allow** within 30 seconds. If you don't, the TV asks
+again the next time it is turned on. When the TV forgets the pairing, Home Assistant asks again the same way. The
+entity appears once the TV is paired.
+
+To pair at a time you choose, open the TV's integration options, tick **Show advanced options**, submit, and choose
+**Sound output (IP Control)** > **Pair now**. Keep the TV on, showing TV or an app (not Art Mode).
 
 The entity is unavailable while the TV is off. For an external output, the TV reports only that the sound is
 external, not which output: the entity shows the one last chosen in Home Assistant, and is unknown when it was changed
 on the TV. Its `reported_output` attribute shows the value the TV reports, which helps when something doesn't
-match. To stop using it, choose **Turn off and forget the pairing** in the same menu.
+match. To stop using it, and stop the TV from asking, choose **Turn off: forget the pairing and stop asking** in the
+same menu. **Pair now** turns it back on.
 
 
 ***Set Art Mode (for TV that support it)***

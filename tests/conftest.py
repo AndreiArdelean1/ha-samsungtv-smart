@@ -9,6 +9,10 @@ from homeassistant.const import CONF_HOST, CONF_MAC, CONF_NAME, CONF_PORT, CONF_
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.samsungtv_smart.api.ipcontrol import (
+    IPControlConnectionError,
+    SamsungIPControl,
+)
 from custom_components.samsungtv_smart.const import (
     CONF_DEVICE_MODEL,
     CONF_WS_NAME,
@@ -39,6 +43,24 @@ DEVICE_INFO = {
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Load the integration from custom_components/."""
     return
+
+
+def _ip_control_off(_client, _port, _payload, _timeout):
+    raise IPControlConnectionError("refused")
+
+
+def _ip_control_port_closed(_client, _port) -> bool:
+    return False
+
+
+@pytest.fixture(autouse=True)
+def no_ip_control():
+    """By default the TV has IP Remote off: its IP Control ports are closed."""
+    with (
+        patch.object(SamsungIPControl, "_port_open", new=_ip_control_port_closed),
+        patch.object(SamsungIPControl, "_post", new=_ip_control_off),
+    ):
+        yield
 
 
 @pytest.fixture

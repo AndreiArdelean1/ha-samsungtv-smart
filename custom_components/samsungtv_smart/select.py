@@ -6,7 +6,7 @@ from typing import Any
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
@@ -38,10 +38,34 @@ async def async_setup_entry(
         entities.append(
             SamsungTVPictureMode(data.config, entry.entry_id, data.st_coordinator)
         )
-    if data.ip_coordinator:
-        entities.append(
-            SamsungTVSoundOutput(data.config, entry.entry_id, data.ip_coordinator)
-        )
+    if coordinator := data.ip_coordinator:
+        if coordinator.client.token:
+            entities.append(
+                SamsungTVSoundOutput(data.config, entry.entry_id, coordinator)
+            )
+        else:
+            # the listener also keeps the coordinator polling, so it pairs once
+            # the TV is on; the entity is added then
+            remove_listener = None
+
+            @callback
+            def _add_when_paired() -> None:
+                nonlocal remove_listener
+                if coordinator.client.token and remove_listener:
+                    remove_listener()
+                    remove_listener = None
+                    async_add_entities(
+                        [SamsungTVSoundOutput(data.config, entry.entry_id, coordinator)]
+                    )
+
+            remove_listener = coordinator.async_add_listener(_add_when_paired)
+
+            @callback
+            def _stop_waiting() -> None:
+                if remove_listener:
+                    remove_listener()
+
+            entry.async_on_unload(_stop_waiting)
     async_add_entities(entities)
 
 

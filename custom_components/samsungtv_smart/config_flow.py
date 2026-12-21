@@ -76,6 +76,7 @@ from .const import (
     CONF_DEVICE_OS,
     CONF_DUMP_APPS,
     CONF_EXT_POWER_ENTITY,
+    CONF_IP_CONTROL_OFF,
     CONF_IP_CONTROL_PORT,
     CONF_IP_CONTROL_TOKEN,
     CONF_LOGO_OPTION,
@@ -93,6 +94,7 @@ from .const import (
     CONF_USE_ST_STATUS_INFO,
     CONF_WOL_REPEAT,
     CONF_WS_NAME,
+    DATA_IP_CONTROL_DECLINED,
     DOMAIN,
     MAX_WOL_REPEAT,
     RESULT_ST_DEVICE_NOT_FOUND,
@@ -187,6 +189,7 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
         self._logo_option = None
         self._device_info = {}
         self._token = None
+        self._ip_control: dict[str, Any] = {}
         self._ping_port = None
         self._error: str | None = None
 
@@ -552,7 +555,29 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(unique_id, raise_on_progress=False)
         self._abort_if_unique_id_configured()
 
+        await self._async_pair_ip_control()
         return self._save_entry()
+
+    async def _async_pair_ip_control(self) -> None:
+        """Pair IP Control as well when IP Remote is on: the TV asks once more."""
+        self._ip_control = {}
+        client = SamsungIPControl(self._host)
+        if (port := await client.async_probe()) is None:
+            return
+        client.port = port
+        try:
+            await client.async_pair()
+        except IPControlError as exc:
+            _LOGGER.info("IP Control not paired with %s: %s", self._host, exc)
+            # the TV isn't asked again as soon as it is added
+            self.hass.data.setdefault(DOMAIN, {}).setdefault(
+                DATA_IP_CONTROL_DECLINED, set()
+            ).add(self._host)
+            return
+        self._ip_control = {
+            CONF_IP_CONTROL_PORT: client.port,
+            CONF_IP_CONTROL_TOKEN: client.token,
+        }
 
     @callback
     def _manage_reconfigure(self, result: str) -> ConfigFlowResult:
@@ -590,6 +615,7 @@ class SamsungTVConfigFlow(ConfigFlow, domain=DOMAIN):
         }
         if self._token:
             data[CONF_TOKEN] = self._token
+        data.update(self._ip_control)
 
         for key, attr in {
             CONF_ID: ATTR_DEVICE_ID,
@@ -846,7 +872,7 @@ class OptionsFlowHandler(OptionsFlow):
     async def async_step_ip_control(self, _=None) -> ConfigFlowResult:
         """Handle the sound output (IP Control) menu."""
         options = ["ip_control_pair"]
-        if self.config_entry.data.get(CONF_IP_CONTROL_TOKEN):
+        if not self.config_entry.data.get(CONF_IP_CONTROL_OFF):
             options.append("ip_control_off")
         options.append("menu")
         return self.async_show_menu(step_id="ip_control", menu_options=options)
@@ -878,13 +904,13 @@ class OptionsFlowHandler(OptionsFlow):
         )
 
     async def async_step_ip_control_off(self, _=None) -> ConfigFlowResult:
-        """Forget the IP Control token and remove the sound output entity."""
+        """Forget the IP Control token, remove the entity and stop pairing."""
         entry = self.config_entry
         ent_reg = er.async_get(self.hass)
         unique_id = f"{entry.data.get(CONF_ID, entry.entry_id)}_sound_output"
         if entity_id := ent_reg.async_get_entity_id("select", DOMAIN, unique_id):
             ent_reg.async_remove(entity_id)
-        self._async_update_ip_control({})
+        self._async_update_ip_control({CONF_IP_CONTROL_OFF: True})
         return await self.async_step_menu()
 
     @callback
@@ -894,7 +920,8 @@ class OptionsFlowHandler(OptionsFlow):
         data = {
             key: value
             for key, value in entry.data.items()
-            if key not in (CONF_IP_CONTROL_PORT, CONF_IP_CONTROL_TOKEN)
+            if key
+            not in (CONF_IP_CONTROL_PORT, CONF_IP_CONTROL_TOKEN, CONF_IP_CONTROL_OFF)
         }
         self.hass.config_entries.async_update_entry(entry, data={**data, **settings})
         self.hass.config_entries.async_schedule_reload(entry.entry_id)

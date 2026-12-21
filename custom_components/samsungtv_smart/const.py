@@ -30,6 +30,8 @@ DOMAIN = "samsungtv_smart"
 
 DATA_CFG_YAML = "cfg_yaml"
 LOCAL_LOGO_PATH = "local_logo_path"
+# hosts whose IP Control prompt was just declined while adding the TV
+DATA_IP_CONTROL_DECLINED = "ip_control_declined"
 WS_PREFIX = "[Home Assistant]"
 
 ATTR_DEVICE_MAC = "device_mac"
@@ -65,6 +67,8 @@ CONF_WS_NAME = "ws_name"
 # IP Control (local JSON-RPC), paired separately from the websocket remote
 CONF_IP_CONTROL_PORT = "ip_control_port"
 CONF_IP_CONTROL_TOKEN = "ip_control_token"
+# turned off in the options: the TV isn't asked to pair
+CONF_IP_CONTROL_OFF = "ip_control_off"
 
 # for SmartThings integration api key usage
 CONF_ST_ENTRY_UNIQUE_ID = "st_entry_unique_id"

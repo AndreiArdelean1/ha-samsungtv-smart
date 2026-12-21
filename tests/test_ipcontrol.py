@@ -24,12 +24,17 @@ from custom_components.samsungtv_smart.api.ipcontrol import (
     parse_response,
 )
 from custom_components.samsungtv_smart.const import (
+    CONF_IP_CONTROL_OFF,
     CONF_IP_CONTROL_PORT,
     CONF_IP_CONTROL_TOKEN,
     DOMAIN,
 )
 
 from .conftest import DEVICE_ID, HOST, NAME, make_entry
+
+# the real methods: the shared fixture closes the ports for every other test
+REAL_POST = SamsungIPControl._post
+REAL_PORT_OPEN = SamsungIPControl._port_open
 
 IP_TOKEN = "ip-token"
 SOUNDBAR = {"deviceName": "Soundbar (HDMI-eARC)", "deviceId": "RCV-1"}
@@ -44,6 +49,8 @@ class FakeTV:
         self.reachable = True
         self.calls: list[tuple[int, dict]] = []
         self.ports = {1516}
+        # how the TV answers createAccessToken: a token, or the prompt times out
+        self.allow = True
 
     def post(self, _client, port: int, payload: bytes, _timeout: float) -> str:
         body = json.loads(payload)
@@ -53,6 +60,8 @@ class FakeTV:
         params = body.get("params", {})
         method = body["method"]
         if method == "createAccessToken":
+            if not self.allow:
+                raise IPControlTimeoutError("No answer in time")
             return json.dumps({"result": {"AccessToken": IP_TOKEN}})
         if params.get("AccessToken") != IP_TOKEN:
             return json.dumps({"code": -32700, "message": "Parse error"})
@@ -71,11 +80,22 @@ class FakeTV:
             return json.dumps({"result": self.external or {}})
         return json.dumps({"error": {"code": -32601, "message": "Method not found"}})
 
+    def port_open(self, _client, port: int) -> bool:
+        return self.reachable and port in self.ports
+
+    def pair_requests(self) -> int:
+        return sum(body["method"] == "createAccessToken" for _, body in self.calls)
+
 
 @pytest.fixture
 def tv():
     fake = FakeTV()
-    with patch.object(SamsungIPControl, "_post", autospec=True, side_effect=fake.post):
+    with (
+        patch.object(SamsungIPControl, "_post", autospec=True, side_effect=fake.post),
+        patch.object(
+            SamsungIPControl, "_port_open", autospec=True, side_effect=fake.port_open
+        ),
+    ):
         yield fake
 
 
@@ -182,9 +202,9 @@ def test_weak_tls_retried_with_lower_security() -> None:
 
     client = SamsungIPControl(HOST, 1516, IP_TOKEN)
     with patch.object(ipcontrol.http.client, "HTTPSConnection", side_effect=connection):
-        assert client._post(1516, b"{}", 5) == '{"result": {}}'
+        assert REAL_POST(client, 1516, b"{}", 5) == '{"result": {}}'
         # the lenient setting is kept for the next requests
-        client._post(1516, b"{}", 5)
+        REAL_POST(client, 1516, b"{}", 5)
     assert conns[0] is not conns[1]
     assert conns[1] is conns[2]
     assert conns[0].verify_mode == ssl.CERT_NONE
@@ -203,8 +223,31 @@ def test_connection_errors() -> None:
             patch.object(ipcontrol.http.client, "HTTPSConnection", return_value=conn),
             pytest.raises(expected),
         ):
-            client._post(1516, b"{}", 5)
+            REAL_POST(client, 1516, b"{}", 5)
         conn.close.assert_called_once()
+
+
+async def test_probe_finds_the_open_port() -> None:
+    """The probe only opens a connection, and tries the ports in turn."""
+    client = SamsungIPControl(HOST)
+    with patch.object(
+        ipcontrol.socket,
+        "create_connection",
+        side_effect=[OSError("refused"), MagicMock()],
+    ) as connect:
+        assert REAL_PORT_OPEN(client, 1516) is False
+        assert REAL_PORT_OPEN(client, 1515) is True
+    assert [c.args[0] for c in connect.call_args_list] == [(HOST, 1516), (HOST, 1515)]
+
+    with patch.object(
+        SamsungIPControl,
+        "_port_open",
+        autospec=True,
+        side_effect=lambda _c, p: p == 1515,
+    ):
+        assert await client.async_probe() == 1515
+        client.port = 1516
+        assert await client.async_probe() is None
 
 
 # ---- in Home Assistant
@@ -217,7 +260,7 @@ async def _setup(hass: HomeAssistant, entry) -> str | None:
     ):
         assert await async_setup_component(hass, "homeassistant", {})
         assert await async_setup_component(hass, DOMAIN, {})
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
     return er.async_get(hass).async_get_entity_id(
         "select", DOMAIN, f"{DEVICE_ID}_sound_output"
     )
@@ -234,7 +277,7 @@ async def _select(hass: HomeAssistant, entity_id: str, option: str) -> None:
         {"entity_id": entity_id, "option": option},
         blocking=True,
     )
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def test_sound_output_select(hass: HomeAssistant, mock_ws, tv_http, tv) -> None:
@@ -279,31 +322,81 @@ async def test_external_output_not_chosen_here(
     await hass.config_entries.async_entries(DOMAIN)[
         0
     ].runtime_data.ip_coordinator.async_refresh()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(select).state == "Soundbar (HDMI-eARC)"
 
 
 async def test_tv_off_and_rejected_token(
     hass: HomeAssistant, mock_ws, tv_http, tv, caplog
 ) -> None:
-    """Off is unavailable without errors; a rejected token is logged once."""
-    entry = paired_entry()
+    """Off is unavailable without errors; a rejected token is paired again."""
+    entry = make_entry(**{CONF_IP_CONTROL_PORT: 1516, CONF_IP_CONTROL_TOKEN: "old"})
     select = await _setup(hass, entry)
+    assert hass.states.get(select).state == "TV speaker"
+    assert entry.data[CONF_IP_CONTROL_TOKEN] == IP_TOKEN
+    assert tv.pair_requests() == 1
     coordinator = entry.runtime_data.ip_coordinator
 
     tv.reachable = False
     await coordinator.async_refresh()
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(select).state == STATE_UNAVAILABLE
     assert "Error fetching" not in caplog.text
 
+    # rejected again and not allowed: asked once while the TV stays on
     tv.reachable = True
-    coordinator.client.token = "old-token"
+    tv.allow = False
+    coordinator.client.token = "old"
+    for _ in range(3):
+        await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(select).state == STATE_UNAVAILABLE
+    assert tv.pair_requests() == 2
+    assert caplog.text.count("wasn't allowed on the TV in time") == 1
+
+
+async def test_pairs_when_the_tv_is_on(
+    hass: HomeAssistant, mock_ws, tv_http, tv
+) -> None:
+    """A TV with IP Remote on is asked to pair, once each time it is on."""
+    tv.allow = False
+    entry = make_entry()
+    assert await _setup(hass, entry) is None
+    coordinator = entry.runtime_data.ip_coordinator
+    # the waiting entity platform keeps the coordinator polling
+    assert coordinator.update_interval is not None
+
     for _ in range(2):
         await coordinator.async_refresh()
-    await hass.async_block_till_done()
-    assert hass.states.get(select).state == STATE_UNAVAILABLE
-    assert caplog.text.count("rejected the IP Control token") == 1
+    assert tv.pair_requests() == 1
+    assert CONF_IP_CONTROL_TOKEN not in entry.data
+
+    # off then on: asked again, and allowed this time
+    tv.reachable = False
+    await coordinator.async_refresh()
+    tv.reachable = True
+    tv.allow = True
+    await coordinator.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert tv.pair_requests() == 2
+    assert entry.data[CONF_IP_CONTROL_TOKEN] == IP_TOKEN
+    assert entry.data[CONF_IP_CONTROL_PORT] == 1516
+    select = er.async_get(hass).async_get_entity_id(
+        "select", DOMAIN, f"{DEVICE_ID}_sound_output"
+    )
+    assert hass.states.get(select).state == "TV speaker"
+
+
+async def test_not_asked_again_right_after_adding(
+    hass: HomeAssistant, mock_ws, tv_http, tv
+) -> None:
+    """A prompt declined while adding the TV isn't shown again at once."""
+    hass.data.setdefault(DOMAIN, {})["ip_control_declined"] = {HOST}
+    entry = make_entry()
+    await _setup(hass, entry)
+    await entry.runtime_data.ip_coordinator.async_refresh()
+    assert tv.pair_requests() == 0
+    assert HOST not in hass.data[DOMAIN]["ip_control_declined"]
 
 
 async def test_failed_change_is_reported(
@@ -317,8 +410,11 @@ async def test_failed_change_is_reported(
 
 
 async def test_no_select_without_pairing(hass: HomeAssistant, mock_ws, tv_http) -> None:
-    """A TV not paired for IP Control has no sound output entity."""
-    assert await _setup(hass, make_entry()) is None
+    """A TV with IP Remote off has no sound output entity, and isn't asked."""
+    entry = make_entry()
+    assert await _setup(hass, entry) is None
+    await entry.runtime_data.ip_coordinator.async_refresh()
+    assert CONF_IP_CONTROL_TOKEN not in entry.data
 
 
 async def _open_ip_control_menu(hass: HomeAssistant, entry):
@@ -337,8 +433,9 @@ async def test_pairing_in_the_options(
     hass: HomeAssistant, mock_ws, tv_http, tv
 ) -> None:
     """Pairing saves the token and adds the select; turning off removes both."""
-    entry = make_entry()
+    entry = make_entry(**{CONF_IP_CONTROL_OFF: True})
     assert await _setup(hass, entry) is None
+    assert entry.runtime_data.ip_coordinator is None
 
     result = await _open_ip_control_menu(hass, entry)
     assert result["menu_options"] == ["ip_control_pair", "menu"]
@@ -354,9 +451,10 @@ async def test_pairing_in_the_options(
     tv.reachable = True
     result = await hass.config_entries.options.async_configure(result["flow_id"], {})
     assert result["step_id"] == "menu"
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.data[CONF_IP_CONTROL_TOKEN] == IP_TOKEN
     assert entry.data[CONF_IP_CONTROL_PORT] == 1516
+    assert CONF_IP_CONTROL_OFF not in entry.data
     select = er.async_get(hass).async_get_entity_id(
         "select", DOMAIN, f"{DEVICE_ID}_sound_output"
     )
@@ -368,8 +466,10 @@ async def test_pairing_in_the_options(
         result["flow_id"], {"next_step_id": "ip_control_off"}
     )
     assert result["step_id"] == "menu"
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert CONF_IP_CONTROL_TOKEN not in entry.data
+    assert entry.data[CONF_IP_CONTROL_OFF] is True
+    assert entry.runtime_data.ip_coordinator is None
     assert hass.states.get(select) is None
     assert er.async_get(hass).async_get(select) is None
 

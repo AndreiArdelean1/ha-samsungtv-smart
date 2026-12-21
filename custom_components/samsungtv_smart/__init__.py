@@ -48,6 +48,7 @@ from .const import (
     CONF_APP_LIST,
     CONF_CHANNEL_LIST,
     CONF_DEVICE_NAME,
+    CONF_IP_CONTROL_OFF,
     CONF_IP_CONTROL_PORT,
     CONF_IP_CONTROL_TOKEN,
     CONF_LOAD_ALL_APPS,
@@ -62,6 +63,7 @@ from .const import (
     CONF_USE_ST_INT_API_KEY,
     CONF_WS_NAME,
     DATA_CFG_YAML,
+    DATA_IP_CONTROL_DECLINED,
     DEFAULT_PORT,
     DEFAULT_SOURCE_LIST,
     DEFAULT_TIMEOUT,
@@ -638,21 +640,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungTVConfigEntry) ->
         await st_coordinator.async_refresh()
         entry.async_on_unload(st_coordinator.async_follow_smartthings_integration())
     ip_coordinator = None
-    if config.get(CONF_IP_CONTROL_TOKEN) and config.get(CONF_IP_CONTROL_PORT):
+    if not config.get(CONF_IP_CONTROL_OFF):
         # late imports: the coordinator imports this module
         from .api.ipcontrol import SamsungIPControl  # noqa: PLC0415
         from .coordinator import IPControlCoordinator  # noqa: PLC0415
 
+        declined: set[str] = hass.data.get(DOMAIN, {}).get(
+            DATA_IP_CONTROL_DECLINED, set()
+        )
         ip_coordinator = IPControlCoordinator(
             hass,
             entry,
             SamsungIPControl(
                 config[CONF_HOST],
-                config[CONF_IP_CONTROL_PORT],
-                config[CONF_IP_CONTROL_TOKEN],
+                config.get(CONF_IP_CONTROL_PORT),
+                config.get(CONF_IP_CONTROL_TOKEN),
             ),
+            pair_declined=config[CONF_HOST] in declined,
         )
-        await ip_coordinator.async_refresh()
+        declined.discard(config[CONF_HOST])
+        # in the background: pairing waits for the user to allow it on the TV
+        entry.async_create_background_task(
+            hass, ip_coordinator.async_refresh(), f"{DOMAIN} IP Control first read"
+        )
     entry.runtime_data = SamsungTVData(config, st_coordinator, ip_coordinator)
 
     entry.async_on_unload(entry.add_update_listener(_update_listener))

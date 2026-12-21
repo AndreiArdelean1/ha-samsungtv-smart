@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import http.client
 import json
 import logging
+import socket
 import ssl
 from typing import Any
 
@@ -30,6 +31,8 @@ PORTS = (1516, 1515)  # 2020 and newer, then 2019 and older
 CMD_TIMEOUT = 5
 # pairing waits for the user to accept the prompt on the TV
 PAIR_TIMEOUT = 30
+# a closed port answers at once; this only bounds a TV that drops packets
+PROBE_TIMEOUT = 3
 
 ERROR_PARSE = -32700
 ERROR_METHOD_NOT_FOUND = -32601
@@ -168,6 +171,28 @@ class SamsungIPControl:
             finally:
                 conn.close()
         raise IPControlConnectionError("TLS handshake failed")
+
+    def _port_open(self, port: int) -> bool:
+        """Return True if the port accepts a connection (blocking)."""
+        try:
+            with socket.create_connection(
+                (self._host.strip("[]"), port), timeout=PROBE_TIMEOUT
+            ):
+                return True
+        except OSError:
+            return False
+
+    async def async_probe(self) -> int | None:
+        """Return the IP Control port that is open, without asking the TV anything.
+
+        None while the TV is off or IP Remote is turned off. The TV shows nothing.
+        """
+        loop = asyncio.get_running_loop()
+        async with _host_lock(self._host):
+            for port in (self.port,) if self.port else PORTS:
+                if await loop.run_in_executor(None, self._port_open, port):
+                    return port
+        return None
 
     async def _async_call(
         self,

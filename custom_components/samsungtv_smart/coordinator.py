@@ -31,10 +31,17 @@ from .api.ipcontrol import (
     IPControlConnectionError,
     IPControlError,
     IPControlNotSupportedError,
+    IPControlTimeoutError,
     SamsungIPControl,
 )
 from .api.smartthings import SmartThingsTV
-from .const import CONF_ST_ENTRY_UNIQUE_ID, CONF_USE_ST_CHANNEL_INFO, DOMAIN
+from .const import (
+    CONF_IP_CONTROL_PORT,
+    CONF_IP_CONTROL_TOKEN,
+    CONF_ST_ENTRY_UNIQUE_ID,
+    CONF_USE_ST_CHANNEL_INFO,
+    DOMAIN,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -262,12 +269,22 @@ class SoundOutputState:
 
 
 class IPControlCoordinator(DataUpdateCoordinator[SoundOutputState]):
-    """Poll the TV's sound output over IP Control."""
+    """Poll the TV's sound output over IP Control, pairing when needed.
+
+    Like the remote control connection, a TV without a valid token is asked to
+    pair once it is on: it shows an Allow prompt. A prompt that isn't allowed
+    is shown again only after the TV has been off.
+    """
 
     config_entry: ConfigEntry
 
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, client: SamsungIPControl
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        client: SamsungIPControl,
+        *,
+        pair_declined: bool = False,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -281,30 +298,68 @@ class IPControlCoordinator(DataUpdateCoordinator[SoundOutputState]):
             ),
         )
         self.client = client
-        self._auth_warning_logged = False
+        # the TV was asked to pair since it was last off
+        self._pair_asked = pair_declined
 
     async def _async_update_data(self) -> SoundOutputState:
         """Read the sound output and the external devices."""
-        try:
-            output = await self.client.async_get_speaker()
+        while self.client.token or await self._async_pair():
             try:
-                speakers = await self.client.async_get_external_speakers()
-            except IPControlNotSupportedError:
-                speakers = []
-        except IPControlConnectionError as exc:
-            # a TV that is off doesn't answer: not an error worth logging
-            _LOGGER.debug("%s: IP Control not reachable: %s", self.name, exc)
-            return SoundOutputState()
-        except IPControlAuthError as exc:
-            if not self._auth_warning_logged:
-                _LOGGER.warning(
-                    "%s: the TV rejected the IP Control token. Pair again in the"
-                    " integration options: Sound output (IP Control)",
+                output = await self.client.async_get_speaker()
+                try:
+                    speakers = await self.client.async_get_external_speakers()
+                except IPControlNotSupportedError:
+                    speakers = []
+            except IPControlConnectionError as exc:
+                # a TV that is off doesn't answer: not an error worth logging
+                _LOGGER.debug("%s: IP Control not reachable: %s", self.name, exc)
+                self._pair_asked = False
+                return SoundOutputState()
+            except IPControlAuthError as exc:
+                _LOGGER.info(
+                    "%s: the TV rejected the IP Control token: %s",
                     self.config_entry.title,
+                    exc,
                 )
-                self._auth_warning_logged = True
-            raise UpdateFailed(f"IP Control token rejected: {exc}") from exc
+                self.client.token = None
+                continue
+            except IPControlError as exc:
+                raise UpdateFailed(f"IP Control error: {exc}") from exc
+            return SoundOutputState(True, output, speakers)
+        return SoundOutputState()
+
+    async def _async_pair(self) -> bool:
+        """Ask the TV to pair if it is on and wasn't asked yet; True once paired."""
+        port = await self.client.async_probe()
+        if port is None:
+            # off, or IP Remote turned off: ask again the next time it is on
+            self._pair_asked = False
+            return False
+        if self._pair_asked:
+            return False
+        self._pair_asked = True
+        title = self.config_entry.title
+        _LOGGER.info("%s: asking the TV to allow IP Control", title)
+        self.client.port = port
+        try:
+            token = await self.client.async_pair()
+        except IPControlTimeoutError:
+            _LOGGER.warning(
+                "%s: IP Control wasn't allowed on the TV in time. It is asked again"
+                " the next time the TV is turned on",
+                title,
+            )
+            return False
         except IPControlError as exc:
-            raise UpdateFailed(f"IP Control error: {exc}") from exc
-        self._auth_warning_logged = False
-        return SoundOutputState(True, output, speakers)
+            _LOGGER.warning("%s: IP Control pairing failed: %s", title, exc)
+            return False
+        entry = self.config_entry
+        self.hass.config_entries.async_update_entry(
+            entry,
+            data={
+                **entry.data,
+                CONF_IP_CONTROL_PORT: port,
+                CONF_IP_CONTROL_TOKEN: token,
+            },
+        )
+        return True

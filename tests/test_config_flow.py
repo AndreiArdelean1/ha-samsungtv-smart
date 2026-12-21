@@ -8,7 +8,17 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 import pytest
 
-from custom_components.samsungtv_smart.const import CONF_WS_NAME, DOMAIN, RESULT_SUCCESS
+from custom_components.samsungtv_smart.api.ipcontrol import (
+    IPControlTimeoutError,
+    SamsungIPControl,
+)
+from custom_components.samsungtv_smart.const import (
+    CONF_IP_CONTROL_PORT,
+    CONF_IP_CONTROL_TOKEN,
+    CONF_WS_NAME,
+    DOMAIN,
+    RESULT_SUCCESS,
+)
 
 from .conftest import DEVICE_ID, HOST, MAC, NAME, make_entry
 
@@ -60,6 +70,53 @@ async def test_user_flow(hass: HomeAssistant, mock_connect, tv_http) -> None:
     assert data[CONF_TOKEN] == NEW_TOKEN
     assert data[CONF_WS_NAME] == NAME
     assert data["mac"] == MAC
+    # IP Remote is off on this TV: no IP Control pairing
+    assert CONF_IP_CONTROL_TOKEN not in data
+
+
+async def _add_tv(hass: HomeAssistant):
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, CONF_NAME: NAME}
+    )
+
+
+async def test_user_flow_pairs_ip_control(
+    hass: HomeAssistant, mock_connect, tv_http
+) -> None:
+    """With IP Remote on, IP Control is paired while the TV is added."""
+
+    async def pair(client):
+        client.token = "ip-token"
+        return client.token
+
+    with (
+        patch.object(SamsungIPControl, "async_probe", return_value=1515),
+        patch.object(SamsungIPControl, "async_pair", autospec=True, side_effect=pair),
+    ):
+        result = await _add_tv(hass)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_IP_CONTROL_PORT] == 1515
+    assert result["data"][CONF_IP_CONTROL_TOKEN] == "ip-token"
+
+
+async def test_user_flow_ip_control_not_allowed(
+    hass: HomeAssistant, mock_connect, tv_http
+) -> None:
+    """A TV whose IP Control prompt isn't allowed is still added."""
+    with (
+        patch.object(SamsungIPControl, "async_probe", return_value=1516),
+        patch.object(
+            SamsungIPControl, "async_pair", side_effect=IPControlTimeoutError("slow")
+        ),
+    ):
+        result = await _add_tv(hass)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert CONF_IP_CONTROL_TOKEN not in result["data"]
+    # not asked again as soon as the entry is set up
+    assert HOST in hass.data[DOMAIN]["ip_control_declined"]
 
 
 async def test_user_flow_websocket_name_follows_retries(

@@ -33,7 +33,7 @@
           "api_key": "SmartThings generated token (optional)",
           "st_entry_unique_id": "SmartThings entry used to provide SmartThings credential"
         },
-        "description": "Enter your Samsung TV information. SmartThings is optional but really suggested.\nAfter confirm you should see a popup on your TV asking for authorization."
+        "description": "Enter your Samsung TV information. SmartThings is optional but really suggested.\nAfter confirm you should see a popup on your TV asking for authorization. If IP Remote is on, the TV asks a second time, for the sound output: select Allow both times."
       },
       "reconfigure": {
         "data": {
@@ -133,10 +133,10 @@
       },
       "ip_control": {
         "title": "Sound output (IP Control)",
-        "description": "IP Control is a second local connection to the TV. It reads and changes the sound output: TV speaker, optical, or an HDMI ARC/eARC device. Samsung doesn't document it for home TVs, so it may not work on every model.",
+        "description": "IP Control is a second local connection to the TV. It reads and changes the sound output: TV speaker, optical, or an HDMI ARC/eARC device. Samsung doesn't document it for home TVs, so it may not work on every model.\n\nWith IP Remote on (Settings > General > Network > Expert Settings > IP Remote), the TV asks to allow Home Assistant when it is on and not paired yet, the same way as for the remote control. If you don't allow it, it asks again the next time the TV is turned on.",
         "menu_options": {
-          "ip_control_pair": "Pair with the TV",
-          "ip_control_off": "Turn off and forget the pairing",
+          "ip_control_pair": "Pair now",
+          "ip_control_off": "Turn off: forget the pairing and stop asking",
           "menu": "Back"
         }
       },
